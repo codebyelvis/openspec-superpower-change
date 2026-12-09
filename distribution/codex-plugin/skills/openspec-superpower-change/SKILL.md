@@ -14,20 +14,19 @@ Load this skill only for explicit triggers in its description. After entry, clas
 | Track | Scope | Required Path |
 |---|---|---|
 | **1 · Read-Only** | Q&A, read-only diagnosis, standalone review | Stay strictly read-only; zero edits, zero ceremony, zero silent advisory file persistence. Explicit `backend-architecture-review` (without fix) provides bounded read-only evidence only. |
-| **2 · Direct Change** | Localized internal restoration, low-impact non-protected config, typo/comment/formatting, non-contractual docs, existing-behavior tests (`CCG-004` via `references/direct-change-rule.md`) | Direct root-cause fix + regression test + `/autoloop` (`references/autoloop-req-acceptance.md` incl. non-AGY copyable Review Prompt fallback, `references/autoloop-review-hunt.md`). No standalone Plan, Preflight JSON, or 12-part form. |
-| **3 · Major Gate** | Every scope in `references/openspec-decision-rule.md` (new functionality, public/operator-visible behavior, API/schema/data lifecycle, security/permissions, broad refactors, runtime control flow/routing/tool exposure, skill workflow) | Single-page Four-Hard-Anchor OpenSpec (`references/proposal-workflow.md`; Proposal Review = `CCG-004` Preflight Review) → explicit approval → `Single Cohesive Batch` → fresh verification, independent read-only Final Review PASS, and archive (`references/completion-and-evidence.md`). |
+| **2 · Direct Change** | Localized internal restoration, low-impact non-protected config, typo/comment/formatting, non-contractual docs, existing-behavior tests (`CCG-004`) | Direct root-cause fix + regression test + `/autoloop` (`references/autoloop-req-acceptance.md` incl. non-AGY copyable Review Prompt fallback, `references/autoloop-review-hunt.md`). No standalone Plan, Preflight JSON, or 12-part form. |
+| **3 · Major Gate** | Every scope in `references/openspec-decision-rule.md` (new functionality, public/operator-visible behavior, API/schema/data lifecycle, security/permissions, broad refactors, runtime control flow/routing/tool exposure, skill workflow) | Single-page Four-Hard-Anchor OpenSpec (`references/proposal-workflow.md`; Proposal Review = `CCG-004` Track 3 gate) → explicit approval → `Single Cohesive Batch` → fresh verification, independent read-only Final Review PASS, and archive (`references/completion-and-evidence.md`). |
 
 ## Decision Reference Map (Load Only Matching Row)
 
 | Current decision | Reference to read |
 |---|---|
-| Localized Direct Change (`CCG-004` bridge) | `references/direct-change-rule.md` |
 | Requirement contract (`docs/req/*.md` + `验收标准`) or `/autoloop` | `references/autoloop-req-acceptance.md`; hunt uses `references/autoloop-review-hunt.md` |
 | OpenSpec boundary or Major proposal drafting | `references/openspec-decision-rule.md`; `references/proposal-workflow.md` |
 | Whole-task closure, evidence, review, or learning closeout | `references/completion-and-evidence.md` |
 | Edit this skill or Self-Evolution | `references/self-evolution-rule.md` |
 | Skill iteration command | `references/self-evolution-rule.md#iteration-authorization` |
-| Cross-CLI portable sync & `CCG v6` parity | `references/cross-cli-sync.md`; `references/shared-global-governance.md` |
+| Cross-CLI portable sync & `CCG v7` parity | `references/cross-cli-sync.md`; `references/shared-global-governance.md` |
 | Handed-off external batch or standalone wording/diff review | `codex-brief-antigravity-review` (handed-off takes priority) |
 
 ## Execution Discipline & Authority
@@ -35,7 +34,7 @@ Load this skill only for explicit triggers in its description. After entry, clas
 - **Literal Goal & Continuity**: Execute only the literal current-turn deliverable (`VERIFY` never upgrades into `FIX`). Continue authorized same-scope reads, edits, checks, and in-scope fixes without stepwise confirmation; stop on scope expansion, protected boundaries, `OUT_OF_SCOPE_PREEXISTING_DEBT`, or **two failures on the same slice**.
 - **Model-Independent Authority**: Model identity or version never grants authority to bypass approval, Git/production redlines, fresh verification, or independent review; ceremony shrinks only via approved Major Self-Evolution backed by deterministic guards or S12 dual-model evaluation.
 - **Pause Transparency**: When pausing or diverging from user intent, cite the exact file path and blocking rule, state rule vs judgment, and give the next step.
-- **Cross-CLI Ownership (`CCG-001`)**: Until `S14c` upgrades `CCG v6 → v7`, canonical cross-CLI governed completion stays subordinate to `CCG-001` (bound `Codex` `control-plane` owner); reviewer/executor outputs never self-authorize completion.
+- **Cross-CLI vs Local Ownership (`CCG-001`)**: Cross-CLI external Handoff canonical authority belongs strictly to the bound `Codex` `control-plane` owner; single-session local runs enforce Track 1/2/3 approval, verification, and independent read-only Review gates locally and never self-authorize cross-CLI transitions or bypass protected boundaries.
 
 ## Non-Negotiables
 

@@ -30,42 +30,47 @@ class NativeConsumptionManagedRulesTests(unittest.TestCase):
         return (Path(__file__).parents[1] / "references/shared-global-governance.md").read_text()
 
     def test_hidden_governance_cannot_be_installed_as_valid_managed_rules(self):
-        body = self.body()
-        for hidden in ("<!--\n" + body + "\n-->", "```text\n" + body + "\n```"):
-            with self.subTest(form=hidden[:10]):
-                with self.assertRaises(ValueError):
-                    sync.validate_managed_rule_semantics(hidden, version=6)
-                installed = sync.install_managed_block("Unmanaged prefix.\n", hidden, version=6)
-                with self.assertRaises(ValueError):
-                    sync.validate_managed_rule_parity(hidden, installed, version=6, invariant_ids=V6_INVARIANTS)
+        for version, body in ((6, SYNTHETIC_V6_GOVERNANCE_TEXT), (7, self.body())):
+            for hidden in ("<!--\n" + body + "\n-->", "```text\n" + body + "\n```"):
+                with self.subTest(version=version, form=hidden[:10]):
+                    with self.assertRaises(ValueError):
+                        sync.validate_managed_rule_semantics(hidden, version=version)
+                    installed = sync.install_managed_block("Unmanaged prefix.\n", hidden, version=version)
+                    with self.assertRaises(ValueError):
+                        sync.validate_managed_rule_parity(hidden, installed, version=version, invariant_ids=V6_INVARIANTS)
 
     def test_universal_preflight_is_rejected_by_real_semantic_validator(self):
-        body = self.body()
         old = (
             "- [CCG-004] Governed work follows Preflight Review -> Implement -> Verify ->\n"
             "  Review, and every actionable finding returns to Fix -> Verify -> Review.\n"
         )
-        mutated = re.sub(
-            r"(?ms)^- \[CCG-004\].*?(?=^- \[CCG-005\])", old, body
-        )
-        with self.assertRaises(ValueError):
-            sync.validate_managed_rule_semantics(mutated, version=6)
+        for version, body in ((6, SYNTHETIC_V6_GOVERNANCE_TEXT), (7, self.body())):
+            mutated = re.sub(
+                r"(?ms)^- \[CCG-004\].*?(?=^- \[CCG-005\])", old, body
+            )
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError):
+                    sync.validate_managed_rule_semantics(mutated, version=version)
 
     def test_missing_advisory_exception_is_rejected(self):
-        body = self.body()
-        old = re.sub(
-            r"(?s)  Ordinary questions and standalone read-only advisory review.*?"
-            r"Router classification before writing\.\n", "", body
-        )
-        with self.assertRaises(ValueError):
-            sync.validate_managed_rule_semantics(old, version=6)
+        for version, body in ((6, SYNTHETIC_V6_GOVERNANCE_TEXT), (7, self.body())):
+            old = re.sub(
+                r"(?s)Ordinary questions and standalone\s+read-only\s+advisory\s+review.*?"
+                r"Router\s+classification\s+before\s+writing\.", "", body
+            )
+            self.assertNotEqual(old, body, f"version={version}: regex must strip advisory exception")
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError):
+                    sync.validate_managed_rule_semantics(old, version=version)
 
     def test_contradictory_compact_external_waiver_is_rejected(self):
-        body = self.body().replace(
-            "- [CCG-005]", "  Compact external execution also skips Preflight.\n- [CCG-005]"
-        )
-        with self.assertRaises(ValueError):
-            sync.validate_managed_rule_semantics(body, version=6)
+        for version, body in ((6, SYNTHETIC_V6_GOVERNANCE_TEXT), (7, self.body())):
+            mutated = body.replace(
+                "- [CCG-005]", "  Compact external execution also skips Preflight.\n- [CCG-005]"
+            )
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError):
+                    sync.validate_managed_rule_semantics(mutated, version=version)
 
 V6_SEMANTIC_BODIES = {
     "CCG-001": (
@@ -122,6 +127,25 @@ V6_SEMANTIC_BODIES = {
         'writing.'
     ),
 }
+
+SYNTHETIC_V6_GOVERNANCE_TEXT = (
+    f"- [CCG-001] {V6_SEMANTIC_BODIES['CCG-001']}\n"
+    f"- [CCG-002] {V6_SEMANTIC_BODIES['CCG-002']}\n"
+    "- [CCG-003] Standard and strict external work separates the executor from the independent reviewer; an agent cannot independently review its own work.\n"
+    f"- [CCG-004] {V6_SEMANTIC_BODIES['CCG-004']}\n"
+    "- [CCG-005] Completion requires fresh evidence and Review PASS; missing, stale, failed, blocked, or unresolved evidence cannot be promoted to completion.\n"
+    "- [CCG-006] Git staging, commit, destructive commands, and push remain subject to their explicit user authorization boundaries.\n"
+    "- [CCG-007] A portable core-skill or shared-rule optimization is incomplete until every declared required runtime passes synchronization, validation, discovery, parity, and final Codex Review.\n"
+    "- [CCG-008] Cross-CLI synchronization excludes credentials, auth and token files, sessions, history, logs, caches, model settings, hooks, MCP secrets, CLI binaries, and every CLI-native configuration outside the managed block.\n"
+    "- [CCG-009] Capability profiles are stable authority ceilings, not concrete model names. Low/Medium ambiguity, security, scope, risk, production, or approval changes return `BLOCKED` to the control plane.\n"
+    f"- [CCG-010] {V6_SEMANTIC_BODIES['CCG-010']}\n"
+    "- [CCG-011] Tool/platform, scope/workflow, and business/production authorization are independent layers. Platform permission never substitutes for a higher gate; only an unchanged scope-bound Confirmation Lease is reusable.\n"
+    "- [CCG-012] Corrections enter a Learning Candidate Pipeline. Candidate capture cannot automatically modify a global Skill or bypass OpenSpec, TDD, Review, runtime synchronization, or publication approval.\n"
+    "- [CCG-013] Standard/strict High Review inspects actual files and the complete diff, traces copy/transform/production wiring and claims to mechanisms, reruns critical evidence, and adds an independent adversarial or business-chain probe.\n"
+    f"- [CCG-014] {V6_SEMANTIC_BODIES['CCG-014']}\n"
+    "- [CCG-015] Governed work conditionally resolves affected project language before material-choice routing. Corrections and Review findings enter Project Learning Closeout; mandatory or explicitly requested project-local promotion blocks final completion until durable non-sensitive knowledge and mechanically enforceable regression evidence pass verification and Review.\n"
+    f"- [CCG-016] {V6_SEMANTIC_BODIES['CCG-016']}\n"
+)
 
 
 def required_target(target_id: str, result: str = "pass") -> dict:
@@ -208,14 +232,7 @@ def create_v6_sync_fixture(root: Path) -> dict:
         path.write_text(f"portable {relative}\n", encoding="utf-8")
     (brief / "SKILL.md").write_text("portable brief\n", encoding="utf-8")
     managed = openspec / "references" / "shared-global-governance.md"
-    managed.write_text(
-        (
-            Path(__file__).parents[1]
-            / "references"
-            / "shared-global-governance.md"
-        ).read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    managed.write_text(SYNTHETIC_V6_GOVERNANCE_TEXT, encoding="utf-8")
     manifest_path = root / "manifest.json"
     manifest_path.write_text(json.dumps(portable_manifest_v6()), encoding="utf-8")
     target_values = {}
@@ -1822,14 +1839,7 @@ class CliContractTests(unittest.TestCase):
                 path.write_text(f"portable {relative}\n", encoding="utf-8")
             (brief / "SKILL.md").write_text("portable brief\n", encoding="utf-8")
             managed = openspec / "references" / "shared-global-governance.md"
-            managed.write_text(
-                (
-                    Path(__file__).parents[1]
-                    / "references"
-                    / "shared-global-governance.md"
-                ).read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            managed.write_text(SYNTHETIC_V6_GOVERNANCE_TEXT, encoding="utf-8")
             manifest = root / "manifest.json"
             manifest.write_text(json.dumps(portable_manifest_v6()), encoding="utf-8")
             target_args = []
@@ -3965,11 +3975,7 @@ class RoleFirstV6CrossCliRedTests(unittest.TestCase):
 
     def test_managed_v6_binds_exact_changed_semantics(self):
         self.assertEqual(sync.MANAGED_RULE_INVARIANT_COUNT.get(6), 16)
-        body = (
-            Path(__file__).parents[1]
-            / "references"
-            / "shared-global-governance.md"
-        ).read_text(encoding="utf-8")
+        body = SYNTHETIC_V6_GOVERNANCE_TEXT
         normalized = " ".join(body.split())
         for invariant_id, expected in V6_SEMANTIC_BODIES.items():
             with self.subTest(invariant_id=invariant_id):
@@ -3977,6 +3983,50 @@ class RoleFirstV6CrossCliRedTests(unittest.TestCase):
         validator = getattr(sync, "validate_managed_rule_semantics", None)
         self.assertTrue(callable(validator), "v6 semantic validator is required")
         self.assertTrue(validator(body, version=6))
+
+    def test_managed_v7_live_semantics_upgrade_downgrade_and_v8_fail_closed(self):
+        self.assertEqual(sync.MANAGED_RULE_INVARIANT_COUNT.get(7), 16)
+        live_manifest = json.loads(
+            (Path(__file__).parents[1] / "references" / "cross-cli-portable-manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(live_manifest["managed_rules"]["version"], 7)
+        self.assertEqual(sync.validate_manifest(live_manifest), live_manifest)
+        body = (
+            Path(__file__).parents[1]
+            / "references"
+            / "shared-global-governance.md"
+        ).read_text(encoding="utf-8")
+        self.assertTrue(sync.validate_managed_rule_semantics(body, version=7))
+        # Fail-closed on unsupported version >= 8
+        with self.assertRaisesRegex(ValueError, "unsupported managed-rule semantics version: 8"):
+            sync.validate_managed_rule_semantics(body, version=8)
+        # Fail-closed on critical v7 omissions
+        for missing in (
+            "cross-CLI external Handoffs",
+            "single-session local runs",
+            "no product or model name",
+            "Three-Track Routing in `SKILL.md`",
+            "excluding audited `not-applicable`",
+            "independent Final Review",
+            "1-line Three-Track Gate 0 classification",
+        ):
+            with self.subTest(missing=missing):
+                mutated = body.replace(missing, "omitted", 1)
+                self.assertNotEqual(mutated, body, f"phrase not found in live v7 body: {missing!r}")
+                with self.assertRaises(ValueError):
+                    sync.validate_managed_rule_semantics(mutated, version=7)
+        # v6 -> v7 upgrade preserves outside bytes (both prefix and suffix) exactly; v7 -> v6 downgrade fails closed
+        prefix = "# Native Prefix\n\n"
+        suffix = "\n# Native Suffix\n"
+        installed_v6 = sync.install_managed_block(prefix, SYNTHETIC_V6_GOVERNANCE_TEXT, version=6) + suffix
+        upgraded_v7 = sync.install_managed_block(installed_v6, body, version=7)
+        self.assertIn("<!-- CROSS_CLI_GOVERNANCE_BEGIN version=7 -->", upgraded_v7)
+        self.assertNotIn("version=6", upgraded_v7)
+        self.assertTrue(upgraded_v7.startswith(prefix))
+        self.assertTrue(upgraded_v7.endswith(suffix))
+        sync.validate_managed_rule_parity(body, upgraded_v7, version=7, invariant_ids=V6_INVARIANTS)
+        with self.assertRaises(ValueError):
+            sync.install_managed_block(upgraded_v7, SYNTHETIC_V6_GOVERNANCE_TEXT, version=6)
 
     def test_managed_v6_semantics_fail_closed_on_each_critical_omission(self):
         validator = getattr(sync, "validate_managed_rule_semantics", None)

@@ -1281,10 +1281,11 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                     fp.write_text(f"# fixture {item['path']}\n", encoding="utf-8")
 
             managed_body = (ROOT / manifest["managed_rules"]["source"]).read_text(encoding="utf-8").strip()
+            rule_ver = manifest["managed_rules"]["version"]
             rule_block = (
-                "<!-- CROSS_CLI_GOVERNANCE_BEGIN version=6 -->\n"
+                f"<!-- CROSS_CLI_GOVERNANCE_BEGIN version={rule_ver} -->\n"
                 + managed_body
-                + "\n<!-- CROSS_CLI_GOVERNANCE_END version=6 -->\n"
+                + f"\n<!-- CROSS_CLI_GOVERNANCE_END version={rule_ver} -->\n"
             )
 
             # Create ONLY codex, pi, grok-cli runtimes (deliberately NO antigravity-cli runtime!)

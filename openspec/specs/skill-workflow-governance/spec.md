@@ -1528,11 +1528,12 @@ skill/workflow prose under Major Self-Evolution approval and preserving
 `references/self-evolution-rule.md` and `scripts/validate_core_gates.py` SHALL
 enforce provenance-gated rule retirement anchored to the 12-item
 `NON_RETIRABLE_INVARIANTS` set, retained `NON_RETIRABLE_SLUG_TOKENS`, locked
-v2 `NON_RETIRABLE_SECTIONS`, exact-token positive `INVARIANT_ANCHORS` presence
-checks, and unconditional repository-root `LEGACY_V1_INVENTORY` reverse archive
-provenance checks defined in `skill-workflow-governance-v2`, replacing permanent
-whole-file bans on lengthy workflow prose files (while keeping
-`references/shared-global-governance.md` protected until `S14c`).
+v2 `NON_RETIRABLE_SECTIONS`, permanent protection of
+`references/shared-global-governance.md` (`CCG v7` SSOT), exact-token positive
+`INVARIANT_ANCHORS` presence checks, and unconditional repository-root
+`LEGACY_V1_INVENTORY` reverse archive provenance checks (`20` legacy references
+including `direct-change-rule.md` + `3` legacy templates) defined in
+`skill-workflow-governance-v2`.
 
 Retiring governed workflow prose SHALL remain **Major Self-Evolution** requiring
 an approved OpenSpec change, structured provenance (`origin_anchor`), structured
@@ -1540,18 +1541,20 @@ proof (`mechanical-superseded` with `>= 1` deterministic validator/test entry,
 `cross-model-internalized` with `>= 2` distinct normalized runtimes or model
 families citing exact scenario probe refs that test the retired rule's failure
 mode, OR `non-portable-doc-relocation` strictly restricted to non-manifest
-explanatory/historical docs absent from `cross-cli-portable-manifest.json` with
-valid `destination_path` and `manifest_absent_check`), and an append-only
-`record_kind: sim-retirement` entry in `docs/iteration/BACKLOG.md` (forbidding
-`status: promoted`) with an explicit `reopen_condition`.
+historical/explanatory docs outside both current and historical portable sets
+with existing regular-file `destination_path` under `docs/` and
+`manifest_absent_check`), and an append-only `record_kind: sim-retirement` entry
+in `docs/iteration/BACKLOG.md` (forbidding `status: promoted`) with an explicit
+`reopen_condition`.
 
 `scripts/validate_core_gates.py:main(...)` SHALL execute
-`validate_sim_rule_retirement_guard`, `validate_invariant_anchors`, and
-`validate_legacy_archive_provenance` on every validated root and, whenever
-`(root / "docs" / "iteration" / "BACKLOG.md").is_file()`, SHALL scan all fenced
-YAML blocks with `record_kind == "sim-retirement"` or key `retirement_basis`
-through `validate_sim_retirement_record` identically under both `PyYAML` and
-the dependency-free `simple_yaml_load` fallback.
+`validate_sim_rule_retirement_guard`, `validate_invariant_anchors`,
+`validate_ccg_v7_governance`, `validate_reference_links` (across `SKILL.md`,
+`references/*.md`, and `templates/*.md`), and `validate_legacy_archive_provenance`
+on every validated root and, whenever `(root / "docs" / "iteration" / "BACKLOG.md").is_file()`,
+SHALL scan all fenced YAML blocks with `record_kind == "sim-retirement"` or key
+`retirement_basis` through `validate_sim_retirement_record` identically under
+both `PyYAML` and the dependency-free `simple_yaml_load` fallback.
 
 #### Scenario: Retiring a real protected file, locked section, or line-number anchor fails closed
 
@@ -1566,7 +1569,7 @@ the dependency-free `simple_yaml_load` fallback.
 
 #### Scenario: Production validation rejects a malformed or status-promoted retirement tombstone in BACKLOG.md
 
-- **WHEN** `docs/iteration/BACKLOG.md` contains a fenced YAML block with `record_kind: sim-retirement` (or key `retirement_basis`) that sets `status: promoted` (even with `decision_owner: codex`), uses `non-portable-doc-relocation` on a manifest-portable file, or lacks `origin_anchor`/`reopen_condition`
+- **WHEN** `docs/iteration/BACKLOG.md` contains a fenced YAML block with `record_kind: sim-retirement` (or key `retirement_basis`) that sets `status: promoted` (even with `decision_owner: codex`), uses `non-portable-doc-relocation` on any current or historically portable file (including `references/direct-change-rule.md`), points `destination_path` at a nonexistent file at repo root, or lacks `origin_anchor`/`reopen_condition`
 - **THEN** `scripts/validate_core_gates.py:main(...)` SHALL fail closed under both `PyYAML` and `simple_yaml_load`
 - **AND** roots without `docs/iteration/BACKLOG.md` (such as generated plugin or runtime skill directories) SHALL continue to pass `validate_core_gates.py`
 

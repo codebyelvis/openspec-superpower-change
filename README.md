@@ -11,15 +11,15 @@ Ordinary questions, standalone read-only reviews, and everyday unconstrained edi
 | Track | Scope | Required Path |
 |---|---|---|
 | **1 · Read-Only** | Q&A, read-only diagnosis, standalone review (including explicit read-only `backend-architecture-review`) | Stay strictly read-only; zero file edits, zero ceremony, zero silent advisory file persistence |
-| **2 · Direct Change** | Localized internal restoration bugfixes, low-impact non-protected config, typo/comment/formatting, non-contractual docs, existing-behavior tests (`CCG-004` via `references/direct-change-rule.md`) | Direct root-cause fix + regression test + `/autoloop` (`references/autoloop-req-acceptance.md` incl. non-AGY copyable Review Prompt fallback, `references/autoloop-review-hunt.md`); no standalone Plan, Preflight JSON, or 12-part form |
-| **3 · Major Gate** | Every scope in `references/openspec-decision-rule.md` (new functionality, public/operator-visible behavior, API/schema/data lifecycle, security/permissions, broad refactors, runtime control flow/routing/tool exposure, skill workflow) | Single-page **Four Hard Anchors** OpenSpec (`references/proposal-workflow.md`; Proposal Review = `CCG-004` Preflight Review) → explicit user approval → `Single Cohesive Batch` → fresh verification, independent read-only Final Review `PASS`, learning closeout, and OpenSpec archive (`references/completion-and-evidence.md`) |
+| **2 · Direct Change** | Localized internal restoration bugfixes, low-impact non-protected config, typo/comment/formatting, non-contractual docs, existing-behavior tests (`CCG-004`) | Direct root-cause fix + regression test + `/autoloop` (`references/autoloop-req-acceptance.md` incl. non-AGY copyable Review Prompt fallback, `references/autoloop-review-hunt.md`); no standalone Plan, Preflight JSON, or 12-part form |
+| **3 · Major Gate** | Every scope in `references/openspec-decision-rule.md` (new functionality, public/operator-visible behavior, API/schema/data lifecycle, security/permissions, broad refactors, runtime control flow/routing/tool exposure, skill workflow) | Single-page **Four Hard Anchors** OpenSpec (`references/proposal-workflow.md`; Proposal Review = `CCG-004` Track 3 gate) → explicit user approval → `Single Cohesive Batch` → fresh verification, independent read-only Final Review `PASS`, learning closeout, and OpenSpec archive (`references/completion-and-evidence.md`) |
 
 ## Highlights
 
-- **Frontier-lean entry & Anti-Bloat Budget Gate**: `SKILL.md` (`<= 120` lines / `<= 6,500` B) and `9` portable `references/*.md` (`7` v2 core + `2` temporary `CCG v6` bridge files, `<= 1,100` lines total) are mechanically enforced across repository, generated Codex plugin, and synced runtime roots.
-- **Bidirectional Invariant Defense (`INVARIANT_ANCHORS` + `LEGACY_V1_INVENTORY`)**: `scripts/validate_core_gates.py` positively verifies exact visible tokens for all **12 `NON_RETIRABLE_INVARIANTS`** inside owned Markdown sections (rejecting HTML-comment or code-fence decoys) and unconditionally validates `docs/legacy-v1/` archive inventory & append-only `BACKLOG.md` `sim-retirement` tombstones.
+- **Frontier-lean entry & Anti-Bloat Budget Gate**: `SKILL.md` (`<= 120` lines / `<= 6,500` B), `8` portable `references/*.md` (`7` v2 core + `1` `CCG v7` SSOT, `<= 1,000` lines total), and `scripts/validate_core_gates.py` (`<= 1,200` lines) are mechanically enforced across repository, generated Codex plugin, and synced runtime roots.
+- **Bidirectional Invariant Defense (`INVARIANT_ANCHORS` + `LEGACY_V1_INVENTORY`)**: `scripts/validate_core_gates.py` positively verifies exact visible tokens for all **12 `NON_RETIRABLE_INVARIANTS`** inside owned Markdown sections (rejecting HTML-comment or code-fence decoys), enforces active link integrity across `SKILL.md`, `references/*.md`, and `templates/*.md`, and unconditionally validates `docs/legacy-v1/` archive inventory (`20` references + `3` templates) & append-only `BACKLOG.md` `sim-retirement` records.
 - **Built-in `/autoloop` & `pre-mr` deterministic gate**: Zero-arg requirement matching (`match`) or session distillation (`init-req`), `allowed_paths` out-of-workspace scope lock, mechanical real-chain anti-mock verification (`verify_mode: auto|real|unit`), host process-group isolation (`start_new_session=True` + `os.killpg`), deterministic vetoes, credential/PEM redaction, non-collapsing `failure_signature`, data-access fast escalation (`mapper/dao/repository/connector`), 5 conditional hunt lenses, and workspace-fingerprint-verified `agy-readonly-review` (with copyable Review Prompt fallback on non-AGY runtimes).
-- **Zero-conflict `CCG v6` compatibility & 4-CLI transactional sync**: Keeps `CCG v6` (`CCG-001..CCG-016`) intact until `S14c`, maps 1-line Track selection to `CCG-014` Gate 0 and Track 2/3 to `CCG-004`, preserves `CCG-001` canonical ownership, and syncs via allowlisted `scripts/validate_cross_cli_sync.py` (supporting `--exclude-target` audited `not-applicable` runtimes).
+- **Native `CCG v7` alignment & 4-CLI transactional sync**: Aligns `CCG v7` (`CCG-001..CCG-016`) natively with Three-Track Routing (`CCG-004`/`CCG-014`), separates cross-CLI external Handoff `Codex` `control-plane` ownership from single-session local governed execution (`CCG-001`), aligns `CCG-007` with audited `not-applicable` exclusions and independent Final Review, and syncs via allowlisted `scripts/validate_cross_cli_sync.py`.
 - **Cold-path Schema-6 Handoff & Resume Compatibility**: Historical external Handoff and lazy `status.md` resume validation remain mechanically preserved in `scripts/legacy_handoff_validator.py` and `scripts/next_action.py`, with legacy v1 reference prose archived under `docs/legacy-v1/`.
 
 ## Built-in `/autoloop` Closed-Loop & Pre-MR Gate
@@ -50,7 +50,7 @@ python3 scripts/autoloop_ctl.py run \
 | OpenSpec | Single authoritative change contract, scenarios, approval state, Four Hard Anchors | `openspec/`, `references/openspec-decision-rule.md`, `references/proposal-workflow.md` |
 | Daily `/autoloop` gate | Requirement match/distill, path scope lock, host verification, real-chain honesty, isolated read-only review | `scripts/autoloop_ctl.py`, `scripts/gov_runner.py`, `scripts/check_commit_text.py`, `references/autoloop-req-acceptance.md`, `references/autoloop-review-hunt.md` |
 | Completion, Evidence & Learning | Fresh verification, anti-mock honesty, Review closure, `Confirmation Lease`, `Learning Candidate Pipeline`, `Project Learning Closeout` (`#learning-enforcement`) | `references/completion-and-evidence.md` |
-| Self-Evolution & Cross-CLI Sync | Patch/Minor/Major gates, `#iteration-authorization`, SIM provenance retirement, S12 multi-model forward eval, 4-CLI sync & `CCG v6` | `references/self-evolution-rule.md`, `references/cross-cli-sync.md`, `references/shared-global-governance.md` |
+| Self-Evolution & Cross-CLI Sync | Patch/Minor/Major gates, `#iteration-authorization`, SIM provenance retirement, S12 multi-model forward eval, 4-CLI sync & `CCG v7` | `references/self-evolution-rule.md`, `references/cross-cli-sync.md`, `references/shared-global-governance.md` |
 | Cold Legacy Handoff & Resume | Schema-6 Handoff, schema-2 evidence manifests, lazy `status.md` resume, advisory next-action | `scripts/legacy_handoff_validator.py`, `scripts/next_action.py`, `docs/legacy-v1/` |
 | Companion & Specialist Reviews | Standalone wording/diff review & external batch review; explicit read-only backend architecture audits | `codex-brief-antigravity-review`; `backend-architecture-review` |
 | openspec-superpower-change | Explicit entry gate, Three-Track Routing, locked Non-Negotiables | `SKILL.md` |
@@ -60,7 +60,7 @@ python3 scripts/autoloop_ctl.py run \
 ```text
 .
 ├── SKILL.md                                  # v2.0 entry gate (<= 120 L / <= 6,500 B)
-├── references/                               # 9 portable references (<= 1,100 L total)
+├── references/                               # 8 portable references (<= 1,000 L total)
 │   ├── openspec-decision-rule.md             # Track 3 OpenSpec boundary
 │   ├── proposal-workflow.md                  # Four Hard Anchors single-page proposal
 │   ├── autoloop-req-acceptance.md            # /autoloop contract + non-AGY prompt fallback
@@ -68,9 +68,8 @@ python3 scripts/autoloop_ctl.py run \
 │   ├── completion-and-evidence.md            # Evidence, anti-mock honesty, closure & #learning-enforcement
 │   ├── self-evolution-rule.md                # Change levels, #iteration-authorization, SIM & S12 gates
 │   ├── cross-cli-sync.md                     # 4-CLI sync & discovery checklist
-│   ├── shared-global-governance.md           # CCG v6 managed block (CCG-001..CCG-016)
-│   ├── direct-change-rule.md                 # Temporary CCG-004 bridge stub (<= 25 L)
-│   └── cross-cli-portable-manifest.json      # Portable allowlist manifest
+│   ├── shared-global-governance.md           # CCG v7 managed block (CCG-001..CCG-016)
+│   └── cross-cli-portable-manifest.json      # Portable allowlist manifest (version=7)
 ├── scripts/
 │   ├── autoloop_ctl.py                       # match / init-req / run / status / ensure / update-scope
 │   ├── gov_runner.py                         # host-side isolated verifier & reviewer runner
@@ -87,7 +86,7 @@ python3 scripts/autoloop_ctl.py run \
 ├── templates/                                # 5 active templates (OpenSpec, req, learning candidate)
 ├── tests/                                    # stdlib unit, sync, distribution, runner & forward-eval tests
 └── docs/
-    ├── legacy-v1/                            # archived v1 references (19) & templates (3)
+    ├── legacy-v1/                            # archived v1 references (20) & templates (3)
     ├── diagrams/                             # terminal-flow-diagram blueprints
     ├── iteration/                            # BACKLOG.md, CURRENT.md, LOG.md, upstream-notes.md
     ├── distribution.md

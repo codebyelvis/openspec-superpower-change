@@ -35,8 +35,8 @@ attempts:
 - Summarize the evidence; do not copy a full conversation or Review transcript.
 - Keep credentials, tokens, private prompts, customer data, and other sensitive
   content out of this artifact.
-- Select durable targets using the canonical
-  [Target resolver](../references/project-learning-closeout.md#target-resolver).
+- Select durable targets using
+  [Learning Enforcement](../references/completion-and-evidence.md#learning-enforcement).
 - When behavior is mechanically enforceable, require a deterministic regression
   test or validator; prose-only documentation cannot satisfy promotion.
 - When mechanical enforcement is infeasible, require a non-blank reason and an

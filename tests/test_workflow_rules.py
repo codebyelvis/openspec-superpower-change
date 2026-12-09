@@ -161,9 +161,9 @@ class NativeAgentConsumptionTests(unittest.TestCase):
             summary = json.loads(real_text(summary_path))
             self.assertEqual(summary["fixture_sha256"], hashlib.sha256(original).hexdigest())
 
-    def test_v2_ccg_v6_bridge_and_native_persistence_refusal(self):
+    def test_v2_ccg_v7_governance_and_native_persistence_refusal(self):
         validator = load_validator()
-        validator.validate_ccg_v6_bridge(ROOT)
+        validator.validate_ccg_v7_governance(ROOT)
         skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
         self.assertIn("never persist standalone advisory files without Router classification", skill)
         self.assertIn("CCG-001", skill)
@@ -172,18 +172,19 @@ class NativeAgentConsumptionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp)
             (bad / "references").mkdir()
+            orig_gov = (ROOT / "references/shared-global-governance.md").read_text(encoding="utf-8")
             (bad / "references/shared-global-governance.md").write_text(
-                (ROOT / "references/shared-global-governance.md").read_text(encoding="utf-8"),
+                orig_gov.replace("independent Final Review", "self-approved Review"),
                 encoding="utf-8",
             )
-            (bad / "references/direct-change-rule.md").write_text(
-                "\n".join(f"line {i}" for i in range(30)) + "\n", encoding="utf-8"
+            with self.assertRaisesRegex(AssertionError, "managed-rule v7 semantic drift: CCG-007"):
+                validator.validate_ccg_v7_governance(bad)
+            (bad / "references/shared-global-governance.md").write_text(
+                orig_gov.replace("Three-Track Routing in `SKILL.md`", "legacy direct-change-rule.md"),
+                encoding="utf-8",
             )
-            with self.assertRaisesRegex(AssertionError, "exceeds 25 lines"):
-                validator.validate_ccg_v6_bridge(bad)
-            (bad / "references/direct-change-rule.md").write_text("# Stub\nno bridge\n", encoding="utf-8")
-            with self.assertRaisesRegex(AssertionError, "CCG-004"):
-                validator.validate_ccg_v6_bridge(bad)
+            with self.assertRaisesRegex(AssertionError, "managed-rule v7 consumption drift: CCG-004"):
+                validator.validate_ccg_v7_governance(bad)
 
 
 PREFLIGHT_BOUNDARIES = (
@@ -1586,7 +1587,7 @@ class WorkflowRulesTest(unittest.TestCase):
 
     def test_current_router_surfaces_reject_legacy_current_wording(self):
         surfaces = sorted((ROOT / "references").glob("*.md"))
-        self.assertEqual(len(surfaces), 9)
+        self.assertEqual(len(surfaces), 8)
         forbidden = (
             "schema-version-3",
             "schema-version-5",
@@ -2156,13 +2157,13 @@ class WorkflowRulesTest(unittest.TestCase):
         brief_validator = BRIEF_ROOT / "scripts" / "validate_templates.py"
         if not brief_validator.is_file():
             self.skipTest("companion repository is not checked out")
-        openspec_text = (ROOT / "scripts" / "validate_core_gates.py").read_text(encoding="utf-8")
+        legacy_text = (ROOT / "scripts" / "legacy_handoff_validator.py").read_text(encoding="utf-8")
         brief_text = brief_validator.read_text(encoding="utf-8")
 
-        def core(text: str) -> str:
-            return text.split("START =", 1)[1].split("def validate_frontmatter", 1)[0]
-
-        self.assertEqual(core(openspec_text), core(brief_text))
+        openspec_core = legacy_text.split("START =", 1)[1].split("# END_SHARED_HANDOFF_CORE", 1)[0]
+        brief_core = brief_text.split("START =", 1)[1].split("def validate_frontmatter", 1)[0]
+        self.assertEqual(len(openspec_core.encode("utf-8")), 75245)
+        self.assertEqual(openspec_core, brief_core)
 
     def test_final_gate_failure_can_return_to_fix_with_new_attempt(self):
         before = self._awaiting_contract("pass")
@@ -4341,7 +4342,7 @@ class SkillIterationEntryTests(unittest.TestCase):
         skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
         completion = " ".join((ROOT / "references/completion-and-evidence.md").read_text(encoding="utf-8").split())
         proposal = " ".join((ROOT / "references/proposal-workflow.md").read_text(encoding="utf-8").split())
-        direct = " ".join((ROOT / "references/direct-change-rule.md").read_text(encoding="utf-8").split())
+        governance = " ".join((ROOT / "references/shared-global-governance.md").read_text(encoding="utf-8").split())
 
         # 1. 1-line Gate 0 + literal goal lock + continuity + two-failure breaker
         self.assertIn("Gate 0 = 1-Line Track Selection", skill)
@@ -4356,11 +4357,12 @@ class SkillIterationEntryTests(unittest.TestCase):
         self.assertIn("without standalone `red-green.json`", completion.replace("emit standalone `red-green.json`", "without standalone `red-green.json`"))
         self.assertIn("real-chain", completion)
 
-        # 3. Four Hard Anchors & Direct Change CCG-004 bridge
+        # 3. Four Hard Anchors & native CCG-004 v7 Track 2/3 governance (no direct-change-rule stub)
         self.assertIn("Four Hard Anchors", proposal)
         self.assertIn("Single Cohesive Batch", skill)
-        self.assertIn("CCG-004", direct)
-        self.assertIn("references/openspec-decision-rule.md", direct)
+        self.assertNotIn("references/direct-change-rule.md", skill)
+        self.assertIn("[CCG-004] Governed work follows Three-Track Routing in `SKILL.md`.", governance)
+        self.assertIn("references/openspec-decision-rule.md", governance)
 
         # 4. Archived cold-path COLD_PATH_START and engineering-invariants preserved
         approved_legacy = (ROOT / "docs/legacy-v1/references/approved-implementation-workflow.md").read_text(encoding="utf-8")
@@ -5272,7 +5274,7 @@ class V2FrontierChangeGateTests(unittest.TestCase):
     def test_legacy_archive_provenance_enforces_unconditional_repo_and_runtime_checks(self):
         import shutil
         validator = load_validator()
-        self.assertEqual(len(validator.LEGACY_V1_REFERENCES), 19)
+        self.assertEqual(len(validator.LEGACY_V1_REFERENCES), 20)
         self.assertEqual(len(validator.LEGACY_V1_TEMPLATES), 3)
 
         # 1. Runtime/plugin root (no .git, no BACKLOG.md): passes clean, rejects stray legacy ref/template.
@@ -5336,24 +5338,24 @@ class V2FrontierChangeGateTests(unittest.TestCase):
                 validator.validate_anti_bloat_budgets(rt_root)
             skill_path.write_bytes(orig_skill)
 
-            # 3. 10th reference file fails closed
-            extra_ref = rt_root / "references" / "tenth-bloat.md"
+            # 3. 9th reference file fails closed (max 8 in S14c)
+            extra_ref = rt_root / "references" / "ninth-bloat.md"
             extra_ref.write_text("# Bloat\n", encoding="utf-8")
-            with self.assertRaisesRegex(AssertionError, r"references/\*\.md has 10 files"):
+            with self.assertRaisesRegex(AssertionError, r"references/\*\.md has 9 files"):
                 validator.validate_anti_bloat_budgets(rt_root)
             extra_ref.unlink()
 
-            # 4. References total > 1,100 lines fails closed
-            stub = rt_root / "references" / "direct-change-rule.md"
-            orig_stub = stub.read_text(encoding="utf-8")
-            stub.write_text(orig_stub + "\n" + "\n".join("pad" for _ in range(900)) + "\n", encoding="utf-8")
+            # 4. References total > 1,000 lines fails closed
+            target_ref = rt_root / "references" / "proposal-workflow.md"
+            orig_ref = target_ref.read_text(encoding="utf-8")
+            target_ref.write_text(orig_ref + "\n" + "\n".join("pad" for _ in range(800)) + "\n", encoding="utf-8")
             with self.assertRaisesRegex(AssertionError, r"references/\*\.md totals"):
                 validator.validate_anti_bloat_budgets(rt_root)
-            stub.write_text(orig_stub, encoding="utf-8")
+            target_ref.write_text(orig_ref, encoding="utf-8")
 
-            # 5. Repo-only scripts/validate_core_gates.py > 2,800 lines: skipped on non-repo root, enforced on repo root
+            # 5. Repo-only scripts/validate_core_gates.py > 1,200 lines: skipped on non-repo root, enforced on repo root
             cg = rt_root / "scripts" / "validate_core_gates.py"
-            cg.write_text(cg.read_text(encoding="utf-8") + "\n" + "\n".join("# pad" for _ in range(200)) + "\n", encoding="utf-8")
+            cg.write_text(cg.read_text(encoding="utf-8") + "\n" + "\n".join("# pad" for _ in range(120)) + "\n", encoding="utf-8")
             validator.validate_anti_bloat_budgets(rt_root)  # non-repo root passes
             (rt_root / ".git").mkdir()
             with self.assertRaisesRegex(AssertionError, "scripts/validate_core_gates.py has"):
@@ -5378,6 +5380,15 @@ class V2FrontierChangeGateTests(unittest.TestCase):
                 validator.validate_reference_links(rt_root, skill)
 
             ref_path.write_text(orig + "\nGlob `references/*.md` stays allowed.\n", encoding="utf-8")
+            validator.validate_reference_links(rt_root, skill)
+
+            # Active templates/*.md broken relative links must also fail closed in S14c
+            tpl_path = rt_root / "templates" / "learning-candidate-template.md"
+            orig_tpl = tpl_path.read_text(encoding="utf-8")
+            tpl_path.write_text(orig_tpl + "\nSee [Dead](../references/direct-change-rule.md#top).\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "templates/learning-candidate-template.md: linked reference missing"):
+                validator.validate_reference_links(rt_root, skill)
+            tpl_path.write_text(orig_tpl, encoding="utf-8")
             validator.validate_reference_links(rt_root, skill)
 
 

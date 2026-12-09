@@ -19,7 +19,7 @@ Use this reference after any validated change to portable runtime files in `refe
 
 ## Scope-Bound Plan Mode (Schema v2)
 
-`plan` defaults to schema v1 (full manifest + managed rule). Passing one or more selectors switches to schema v2 (valid for `managed_rules.version = 6` in exact order `codex`, `pi`, `antigravity-cli`, `grok-cli`):
+`plan` defaults to schema v1 (full manifest + managed rule). Passing one or more selectors switches to schema v2 (valid for `managed_rules.version` in `{6, 7}` in exact order `codex`, `pi`, `antigravity-cli`, `grok-cli`):
 
 ```text
 --select-file <skill-name>:<portable-relative-path>   # repeatable
@@ -39,5 +39,5 @@ Unselected manifest files and unselected managed rules become `assertions` (veri
    - **Pi**: deterministic root/closure checks never invoke Pi unless an isolated temp-HOME read-only probe is explicitly requested.
    - **Antigravity CLI**: deterministic root, closure, and validator checks (when active).
    - **Grok CLI**: deterministic checks plus `grok inspect --json` path verification (`0600` temp output removed immediately).
-   - When a Major change removes files from `cross-cli-portable-manifest.json`, execute the explicitly approved reversible stale-file quarantine into `/tmp/.../quarantined-runtime-stale/<target>/` and confirm per-target file counts & `validate_core_gates.py` exit `0`.
-5. **Final Review & Cleanup**: Complete independent Final Review (`CCG-001` canonical owner for cross-CLI completion until `S14c`), then clean temporary backups once rollback is no longer needed.
+   - When a Major change removes files from `cross-cli-portable-manifest.json`, execute the explicitly approved reversible stale-file quarantine into `/tmp/.../quarantined-runtime-stale/<target>/` **before** `plan`/`apply` so no stale-file violation window occurs, then confirm per-target file counts & `validate_core_gates.py` exit `0`.
+5. **Final Review & Cleanup**: Complete independent Final Review (`CCG-007`), then clean temporary backups once rollback is no longer needed.

@@ -10,7 +10,6 @@
         {"path": "references/autoloop-review-hunt.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
         {"path": "references/completion-and-evidence.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
         {"path": "references/cross-cli-sync.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
-        {"path": "references/direct-change-rule.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
         {"path": "references/openspec-decision-rule.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
         {"path": "references/proposal-workflow.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
         {"path": "references/self-evolution-rule.md", "targets": ["codex", "pi", "antigravity-cli", "grok-cli"]},
@@ -47,7 +46,7 @@
     }
   ],
   "managed_rules": {
-    "version": 6,
+    "version": 7,
     "source": "references/shared-global-governance.md",
     "invariant_ids": ["CCG-001", "CCG-002", "CCG-003", "CCG-004", "CCG-005", "CCG-006", "CCG-007", "CCG-008", "CCG-009", "CCG-010", "CCG-011", "CCG-012", "CCG-013", "CCG-014", "CCG-015", "CCG-016"]
   },

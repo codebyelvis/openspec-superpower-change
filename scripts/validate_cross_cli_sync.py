@@ -44,7 +44,7 @@ DENIED_SEGMENTS = {
 }
 DENIED_SUFFIXES = {".key", ".pem", ".p12", ".pfx"}
 REQUIRED_MANIFEST_KEYS = {"schema_version", "skills", "managed_rules", "targets"}
-MANAGED_RULE_INVARIANT_COUNT = {1: 8, 2: 13, 3: 14, 4: 15, 5: 15, 6: 16}
+MANAGED_RULE_INVARIANT_COUNT = {1: 8, 2: 13, 3: 14, 4: 15, 5: 15, 6: 16, 7: 16}
 PORTABLE_MANIFEST_PATH = "references/cross-cli-portable-manifest.json"
 SANDBOX_EXECUTABLE = Path("/usr/bin/sandbox-exec")
 RENAME_SWAP = 0x00000002
@@ -114,6 +114,55 @@ V6_NATIVE_CONSUMPTION_BODIES = {
         'meta-entry merely because native defaults request planning or saved reports. '
         'Explicitly requested file persistence returns to Router classification before '
         'writing.'
+    ),
+}
+
+V7_MANAGED_RULE_BODIES = {
+    "CCG-001": (
+        "For cross-CLI external Handoffs, canonical authority belongs only to the bound "
+        "instance whose product is Codex and whose governing assignment binds role "
+        "`control-plane`, profile `control-plane-high`, instance identity, and contract; "
+        "that instance is the sole owner of routing, approval, canonical state transitions, "
+        "evidence acceptance, final verification, and final completion. In single-session "
+        "local runs, the active runtime enforces Track 1/2/3 approval, verification, and "
+        "independent read-only Review gates locally and never self-authorizes cross-CLI "
+        "Handoff transitions or bypasses protected boundaries; no product or model name "
+        "alone grants authority."
+    ),
+    "CCG-002": V6_MANAGED_RULE_BODIES["CCG-002"],
+    "CCG-007": (
+        "A portable core-skill or shared-rule optimization is incomplete until every "
+        "declared required runtime (excluding audited `not-applicable` targets) passes "
+        "synchronization, validation, discovery, parity, and independent Final Review."
+    ),
+    "CCG-010": V6_MANAGED_RULE_BODIES["CCG-010"],
+    "CCG-016": V6_MANAGED_RULE_BODIES["CCG-016"],
+}
+
+V7_NATIVE_CONSUMPTION_BODIES = {
+    "CCG-004": (
+        "Governed work follows Three-Track Routing in `SKILL.md`. Track 2 (Direct Change) "
+        "handles localized internal restoration, low-impact non-protected config, "
+        "typo/comment/formatting, non-contractual docs, and existing-behavior tests outside "
+        "`references/openspec-decision-rule.md` via direct root-cause fix, proportional "
+        "regression tests, and `/autoloop` or focused read-only review. Track 3 (Major Gate) "
+        "covers every scope in `references/openspec-decision-rule.md` and follows "
+        "Four-Hard-Anchor Proposal Review -> explicit approval -> Implement -> Verify -> "
+        "independent read-only Review, returning every actionable finding to Fix -> Verify "
+        "-> Review. Track 2 never waives required behavioral evidence or applies to cross-CLI "
+        "external execution or protected effects."
+    ),
+    "CCG-014": (
+        "Governed state-changing, Git-mutating, or whole-task-completion work enters "
+        "`openspec-superpower-change` through explicit entry triggers and 1-line Three-Track "
+        "Gate 0 classification (`Track 1` / `Track 2` / `Track 3`) before any workflow "
+        "method proceeds. Generic create/modify wording alone does not activate a sub-skill; "
+        "user-explicit method wording grants no independent workflow, business, Git, or "
+        "completion authority; inability to classify or load the required contract is "
+        "`BLOCKED`. Ordinary questions and standalone read-only advisory review remain in "
+        "Track 1 with zero ceremony and do not silently persist advisory files merely because "
+        "native defaults request planning or saved reports; explicitly requested file "
+        "persistence returns to Router classification before writing."
     ),
 }
 
@@ -211,8 +260,8 @@ def validate_manifest(manifest):
         raise ValueError(
             f"managed_rules invariant_ids must be CCG-001..CCG-{invariant_count:03d}"
         )
-    is_v6 = rules["version"] == 6
-    target_order = TARGET_ORDER if is_v6 else LEGACY_TARGET_ORDER
+    is_four_target = rules["version"] >= 6
+    target_order = TARGET_ORDER if is_four_target else LEGACY_TARGET_ORDER
     target_ids = set(target_order)
     if not isinstance(manifest["skills"], list) or not manifest["skills"]:
         raise ValueError("manifest skills must be a non-empty list")
@@ -222,7 +271,7 @@ def validate_manifest(manifest):
             skill,
             seen_skills,
             allowed_target_ids=target_ids,
-            exact_target_order=target_order if is_v6 else None,
+            exact_target_order=target_order if is_four_target else None,
         )
     if not isinstance(manifest["targets"], list) or not manifest["targets"]:
         raise ValueError("manifest targets must be a non-empty list")
@@ -230,7 +279,7 @@ def validate_manifest(manifest):
         manifest["targets"],
         allow_pending=True,
         target_ids=target_ids,
-        exact_target_order=target_order if is_v6 else None,
+        exact_target_order=target_order if is_four_target else None,
     )
     return manifest
 
@@ -439,9 +488,19 @@ def validate_managed_rule_parity(
 
 
 def validate_managed_rule_semantics(canonical_body: str, *, version: int) -> bool:
-    """Bind semantic bodies that changed in managed-rule version 6."""
-    if version != 6:
+    """Bind semantic bodies for managed-rule version 6 (legacy) and version 7 (v2.0)."""
+    if version < 6:
         return True
+    if version == 6:
+        managed_bodies = V6_MANAGED_RULE_BODIES
+        consumption_bodies = V6_NATIVE_CONSUMPTION_BODIES
+        tag = "v6"
+    elif version == 7:
+        managed_bodies = V7_MANAGED_RULE_BODIES
+        consumption_bodies = V7_NATIVE_CONSUMPTION_BODIES
+        tag = "v7"
+    else:
+        raise ValueError(f"unsupported managed-rule semantics version: {version}")
     # Share the existing Markdown visibility parser with core gates; a comment
     # or code example is not an active managed instruction. No raw-text fallback.
     parser_spec = importlib.util.spec_from_file_location(
@@ -451,20 +510,20 @@ def validate_managed_rule_semantics(canonical_body: str, *, version: int) -> boo
     parser_spec.loader.exec_module(parser_module)
     canonical_body = parser_module._markdown_visible_content(canonical_body)
     normalized = " ".join(canonical_body.split())
-    for invariant_id, expected in V6_MANAGED_RULE_BODIES.items():
+    for invariant_id, expected in managed_bodies.items():
         if normalized.count(f"[{invariant_id}] {expected}") != 1:
-            raise ValueError(f"managed-rule v6 semantic drift: {invariant_id}")
+            raise ValueError(f"managed-rule {tag} semantic drift: {invariant_id}")
     # Changed consumption rules must own their complete paragraphs. A prefix
     # match could accept the right contract followed by a contradictory waiver.
     paragraphs = re.findall(
         r"(?ms)^- \[CCG-(\d{3})\] (.*?)(?=^- \[CCG-\d{3}\] |\Z)",
         canonical_body,
     )
-    for invariant_id, expected in V6_NATIVE_CONSUMPTION_BODIES.items():
+    for invariant_id, expected in consumption_bodies.items():
         owned = [" ".join(body.split()) for number, body in paragraphs
                  if f"CCG-{number}" == invariant_id]
         if owned != [expected]:
-            raise ValueError(f"managed-rule v6 consumption drift: {invariant_id}")
+            raise ValueError(f"managed-rule {tag} consumption drift: {invariant_id}")
     return True
 
 
@@ -6083,8 +6142,8 @@ def _safe_scoped_path(relative_path) -> str:
 
 
 def _parse_scoped_selection(manifest: dict, raw_selectors, managed_rule) -> tuple[set[tuple[str, str]], list[dict]]:
-    if manifest["managed_rules"]["version"] != 6:
-        raise ValueError("scoped selection requires managed-rule version 6")
+    if manifest["managed_rules"]["version"] not in (6, 7):
+        raise ValueError("scoped selection requires managed-rule version 6 or 7")
     if type(managed_rule) is not bool:
         raise ValueError("managed-rule selector must be boolean")
     if not isinstance(raw_selectors, list):
@@ -6406,8 +6465,8 @@ def _validate_scoped_plan(plan: dict) -> dict:
         raise ValueError("sync plan manifest SHA-256 drift")
     manifest = _load_json(manifest_path)
     validate_manifest(manifest)
-    if manifest["managed_rules"]["version"] != 6:
-        raise ValueError("scoped sync plan requires managed-rule version 6")
+    if manifest["managed_rules"]["version"] not in (6, 7):
+        raise ValueError("scoped sync plan requires managed-rule version 6 or 7")
     if set(plan["sources"]) != {"openspec", "brief"} or set(plan["targets"]) != TARGET_IDS:
         raise ValueError("scoped sync plan sources or targets are invalid")
     source_roots = {alias: Path(root) for alias, root in plan["sources"].items()}

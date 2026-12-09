@@ -6,7 +6,7 @@ Read this reference when evaluating slice/task completion, review signoff, or po
 
 - **Git, Production & Destructive Redlines**: Never run `git add`, `git commit`, `git reset`, `git clean`, `git push`, **production** writes/migrations, credential/secret operations, publication, or **destructive** commands without **explicit user authority** (for this repository's fixed iteration phrase, see `references/self-evolution-rule.md#iteration-authorization`).
 - **Confirmation Lease (`CCG-011`)**: Tool/platform permission, scope/workflow approval, and business/production authorization are independent layers. Only an unchanged scope-bound **Confirmation Lease** (same approved revision, target, scope, and risk) may be reused without duplicate confirmation; scope expansion, new root cause, or protected-boundary changes invalidate it immediately.
-- **Canonical Completion Ownership (`CCG-001`)**: Until `S14c` upgrades `CCG v6 → v7`, canonical cross-CLI governed completion authority belongs strictly to the bound `Codex` `control-plane` owner (`CCG-001`). Single-session local Codex runs are that owner; non-Codex single-session runtimes produce verified local delivery evidence and never self-authorize a Codex-governed cross-CLI canonical completion.
+- **Cross-CLI vs Local Completion Ownership (`CCG-001`)**: For cross-CLI external Handoffs, canonical completion authority belongs strictly to the bound `Codex` `control-plane` owner (`CCG-001`). In single-session local runs, the active runtime enforces Track 1/2/3 approval, fresh verification, and independent read-only Review gates locally and never self-authorizes cross-CLI Handoff transitions or bypasses protected boundaries.
 
 ## Evidence and Real-Chain Honesty
 
@@ -19,7 +19,7 @@ Read this reference when evaluating slice/task completion, review signoff, or po
 
 ## Review and Closure
 
-- Standard, strict, and Major work requires an **independent read-only Review** **`PASS`** (via `/autoloop` or `agy-readonly-review` / distinct reviewer instance); an executor cannot independently review its own work, and standalone reviewer or external batch outputs **cannot self-authorize** canonical completion (subordinate to **`CCG-001`** until `S14c`).
+- Standard, strict, and Major work requires an **independent read-only Review** **`PASS`** (via `/autoloop` or `agy-readonly-review` / distinct reviewer instance); an executor cannot independently review its own work, and standalone reviewer or external batch outputs **cannot self-authorize** canonical completion (`CCG-001`).
 - For Major OpenSpec changes: confirm all `tasks.md` items complete, fresh verification & independent Final Review `PASS`, required runtime sync complete (when portable files changed), then run `openspec archive <change-id>` and `openspec validate --specs --strict`.
 - On completion, report concise factual results: changed files, exact verification commands/counts, Review verdict, sync result (if applicable), residual risks, and explicit Git state (never claiming commit/push unless executed under user authorization).
 

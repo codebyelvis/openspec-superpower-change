@@ -57,7 +57,7 @@ Load only the references matching the current decision; never preload all `refer
 
 Retiring governed skill or workflow prose remains **Major Self-Evolution** requiring an approved OpenSpec change (`已批准 <change-id>`), independent Implementation Review, required cross-CLI sync, and independent Final Review. Every retirement must satisfy:
 
-1. **Invariant & Anchor Protection**: Express `target_surface` as `<project-relative-path>#<section-slug>` (or original `references/<name>#file` for archived legacy files; never pathless aliases or line-number anchors). Never retire `NON_RETIRABLE_INVARIANTS`, `NON_RETIRABLE_SECTIONS`, `Non-Negotiables`, `CCG-*`, `validator-locked` slugs, or `references/shared-global-governance.md` (until `S14c`). `scripts/validate_core_gates.py` enforces positive exact-token `INVARIANT_ANCHORS` and unconditional `LEGACY_V1_INVENTORY` reverse checks on every run.
+1. **Invariant & Anchor Protection**: Express `target_surface` as `<project-relative-path>#<section-slug>` (or original `references/<name>#file` for archived legacy files; never pathless aliases or line-number anchors). Never retire `NON_RETIRABLE_INVARIANTS`, `NON_RETIRABLE_SECTIONS`, `Non-Negotiables`, `CCG-*`, `validator-locked` slugs, or `references/shared-global-governance.md`. `scripts/validate_core_gates.py` enforces positive exact-token `INVARIANT_ANCHORS` and unconditional `LEGACY_V1_INVENTORY` reverse checks on every run.
 2. **SIM Provenance (`origin_anchor`)**: Cite a verifiable BACKLOG entry, commit, archived OpenSpec change, or `CHANGELOG.md` entry naming the prior failure mode.
 3. **Structured Proof (`retirement_basis`)**:
    - `mechanical-superseded`: `>= 1` entry naming deterministic `validator_or_test` + `negative_case`; OR
