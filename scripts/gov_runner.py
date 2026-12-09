@@ -81,11 +81,58 @@ SUMMARY_FOOTER_RE = re.compile(
     r"^(?:FAILED\s+\(|=+\s+.*failed|\[ERROR\]\s+BUILD\s+FAILURE\b)", re.I
 )
 HIGH_RISK_SEGMENTS = frozenset(
-    {"migration", "migrations", "changelog", "auth", "authn", "authz", "oauth", "security", "permission", "permissions"}
+    {
+        "migration",
+        "migrations",
+        "changelog",
+        "auth",
+        "authn",
+        "authz",
+        "oauth",
+        "security",
+        "permission",
+        "permissions",
+        "mapper",
+        "mappers",
+        "dao",
+        "daos",
+        "repository",
+        "repositories",
+        "connector",
+        "connectors",
+    }
 )
-# Conservative prefix trade-off: e.g. author_profile.py may also escalate to -high (safe extra compute, zero false-PASS risk).
+# Conservative prefix/suffix trade-off: e.g. author_profile.py or generic *dao/*mapper stems may also escalate to -high (safe extra compute, zero false-PASS risk).
 HIGH_RISK_STEM_PREFIXES = ("auth", "security", "permission", "migration")
+HIGH_RISK_STEM_SUFFIXES = ("mapper", "dao", "repository", "connector")
 NON_BUSINESS_SEGMENTS = frozenset({"docs", "doc", "test", "tests", "__tests__", "fixtures"})
+MODEL_FALLBACK_ERR_RE = re.compile(
+    r"(quota|\b429\b|RESOURCE_EXHAUSTED|unavailable|\b503\b|capacity"
+    r"|model not found|not supported|invalid model selection|not recognized as a known model)",
+    re.IGNORECASE,
+)
+GUARD_DENY_ERR_RE = re.compile(
+    r"(readonly-review-guard|readonly-review allowlist|in readonly review|BLOCKED \(agy-readonly-review\))",
+    re.IGNORECASE,
+)
+HOLLOW_VERIFY_CMD_RE = re.compile(r"^\s*(?:true|:|(?:echo|printf)\b[^|&;]*)\s*$")
+MOCK_ONLY_CMD_RE = re.compile(
+    r"(?:(?:-k|--filter)\s+['\"]?mock\b|-Dtest=[^\s]*Mock[^\s]*|--mock\b|\bmock_only\b)",
+    re.I,
+)
+MOCK_ONLY_OUT_RE = re.compile(
+    r"(?:\bMOCK_ONLY\b|using\s+mock\s+data\s*source|skipped\s+real\s+data\s*source|mock\s+fallback\s+active)",
+    re.I,
+)
+REAL_CHAIN_VERIFIED_RE = re.compile(r"(?m)^[-*>`\s]*REAL_CHAIN_EVIDENCE\s*[:：]\s*VERIFIED\b")
+REAL_CHAIN_MISSING_RE = re.compile(r"(?m)^[-*>`\s]*REAL_CHAIN_EVIDENCE\s*[:：]\s*MISSING\b")
+REAL_CHAIN_REVIEW_ADDENDUM = (
+    "\n\n强制真实链路验收核查（require_real_chain=true）：\n"
+    "- 本需求明确要求真实数据源/端到端/真机链路验收；你必须核查 `verify.stdout`/`verify.stderr` 与相关测试 Diff，"
+    "确认未用 Mock/Stub 替代被测核心 Service/Mapper/Connector/数据源。\n"
+    "- 你必须在报告中单独输出一行结构化结论：`REAL_CHAIN_EVIDENCE: VERIFIED (<具体实测命令/数据源/结果摘要>)` 或 "
+    "`REAL_CHAIN_EVIDENCE: MISSING (<缺失原因>)`；若缺失或为 `MISSING`，治理层将强制否决 `PASS`。"
+)
 
 FAST_HUNT_ESCALATION_ADDENDUM = (
     "\n\n补充材料（高敏业务路径自动升档核查）：\n"
@@ -182,16 +229,51 @@ def _detect_escalated_paths_from_changed_file(changed_txt: Path) -> list[str]:
             if any(s in NON_BUSINESS_SEGMENTS for s in segs):
                 continue
             stem = Path(norm_rel).stem.lower()
+            core_stem = stem[:-4] if stem.endswith("impl") else stem
             if (
                 norm_rel.lower().endswith(".sql")
                 or any(s in HIGH_RISK_SEGMENTS for s in segs)
                 or stem.startswith(HIGH_RISK_STEM_PREFIXES)
+                or core_stem.endswith(HIGH_RISK_STEM_SUFFIXES)
             ):
                 matched.append(rel)
     return sorted(set(matched))
 
 
-def _upgrade_cmd_model_to_high(pi_cmd: list[str]) -> list[str]:
+def _path_glob_match(path: str, pattern: str) -> bool:
+    pat = f"{pattern}**" if pattern.endswith("/") else pattern
+    segs = pat.split("/")
+    parts: list[str] = ["^"]
+    last = len(segs) - 1
+    for idx, seg in enumerate(segs):
+        if seg == "**":
+            parts.append(".*" if idx == last else "(?:[^/]+/)*")
+        else:
+            seg_re: list[str] = []
+            for ch in seg:
+                if ch == "*":
+                    seg_re.append("[^/]*")
+                elif ch == "?":
+                    seg_re.append("[^/]")
+                else:
+                    seg_re.append(re.escape(ch))
+            parts.append("".join(seg_re))
+            if idx < last:
+                parts.append("/")
+    parts.append("$")
+    return re.fullmatch("".join(parts), path) is not None
+
+
+def _extract_model_arg(cmd: list[str]) -> str:
+    for idx in range(len(cmd) - 1):
+        if cmd[idx] == "--model":
+            return cmd[idx + 1]
+    return ""
+
+
+def _upgrade_cmd_model_to_high(pi_cmd: list[str], escalated_cmd: list[str] | None = None) -> list[str]:
+    if escalated_cmd:
+        return list(escalated_cmd)
     upgraded = list(pi_cmd)
     for idx in range(len(upgraded) - 1):
         flag = upgraded[idx]
@@ -414,6 +496,9 @@ def capture_git_snapshot(
     st = _git_run(work_cwd, "status", "-sb")
     (raw / "git.status.txt").write_text(st.stdout, encoding="utf-8")
 
+    top_res = _git_run(work_cwd, "rev-parse", "--show-toplevel")
+    git_top = top_res.stdout.strip() if top_res.returncode == 0 and top_res.stdout.strip() else work_cwd
+
     head_sha = _resolve_commit(work_cwd, "HEAD")
     sym = _git_run(work_cwd, "symbolic-ref", "-q", "--short", "HEAD")
     branch_name = sym.stdout.strip() if sym.returncode == 0 else ""
@@ -421,7 +506,7 @@ def capture_git_snapshot(
 
     working_ns_raw = _git_run_bytes(work_cwd, "diff", "--name-status", "-z", "--find-renames", "HEAD").stdout if head_sha else b""
     working_entries = _parse_name_status_z(working_ns_raw)
-    untracked_raw = _git_run_bytes(work_cwd, "ls-files", "--others", "--exclude-standard", "-z").stdout
+    untracked_raw = _git_run_bytes(git_top, "ls-files", "--others", "--exclude-standard", "-z").stdout
     untracked_paths = [
         p.decode("utf-8", errors="replace")
         for p in untracked_raw.split(b"\0")
@@ -530,6 +615,12 @@ def capture_git_snapshot(
     union_map: dict[str, str] = {}
     union_map.update(branch_entries)
     union_map.update(working_entries)
+    for dest, entry in branch_entries.items():
+        if dest in working_entries:
+            parts = entry.split("\t")
+            if len(parts) >= 3 and parts[0].startswith(("R", "C")):
+                source = parts[1]
+                union_map.setdefault(source, f"D\t{source}")
     for up in untracked_paths:
         union_map.setdefault(up, f"?\t{up}")
     changed_lines = [union_map[k] for k in sorted(union_map)]
@@ -589,6 +680,7 @@ def evaluate_deterministic_vetoes(batch: dict, snap_meta: dict | None, raw: Path
         except ValueError:
             v_exit_code = 0
 
+    combined_verify = ""
     if v_exit_code == 0:
         out_parts: list[str] = []
         for fname in ("verify.stdout", "verify.stderr"):
@@ -601,6 +693,25 @@ def evaluate_deterministic_vetoes(batch: dict, snap_meta: dict | None, raw: Path
         combined_verify = "\n".join(out_parts)
         if combined_verify and not POSITIVE_TEST_COUNT_RE.search(combined_verify) and ZERO_TEST_EXEC_RE.search(combined_verify):
             errors.append("固定验证命令检测到零测试执行（empty_test_execution），拒绝空跑假绿签收 PASS")
+
+        if batch.get("require_real_chain"):
+            v_cmd_raw = batch.get("verify_command")
+            v_cmd_str = " ".join(v_cmd_raw) if isinstance(v_cmd_raw, list) else str(v_cmd_raw or "")
+            if HOLLOW_VERIFY_CMD_RE.match(v_cmd_str):
+                errors.append("真实链路验收未通过（mock_only_verification）：验证命令为空壳输出（true/echo/printf），未执行真实链路测试")
+            elif MOCK_ONLY_CMD_RE.search(v_cmd_str):
+                errors.append(f"真实链路验收未通过（mock_only_verification）：验证命令显式指定仅跑 Mock（{v_cmd_str[:120]}）")
+            elif MOCK_ONLY_OUT_RE.search(combined_verify):
+                errors.append("真实链路验收未通过（mock_only_verification）：验证输出包含仅 Mock/跳过真实数据源标记")
+            real_pat = (batch.get("real_evidence_pattern") or "").strip()
+            if real_pat:
+                try:
+                    if not re.search(real_pat, combined_verify):
+                        errors.append(
+                            f"真实链路验收未通过（mock_only_verification）：验证输出未命中 real_evidence_pattern ({real_pat!r})"
+                        )
+                except re.error as exc:
+                    errors.append(f"真实链路验收未通过（mock_only_verification）：无效 real_evidence_pattern ({exc})")
 
     if snap_meta is not None:
         bs = snap_meta.get("base_status")
@@ -620,6 +731,57 @@ def evaluate_deterministic_vetoes(batch: dict, snap_meta: dict | None, raw: Path
         clean_worktree = not snap_meta.get("working_dirty") and int(snap_meta.get("untracked_count") or 0) == 0
         if bs != "not_git_repo" and clean_worktree and (bs != "resolved" or int(snap_meta.get("branch_diff_bytes") or 0) == 0):
             errors.append(f"工作区干净且无可见分支净 Diff（base_status={bs}），拒绝空变更签收 PASS")
+
+    allowed_paths = [p for p in (batch.get("allowed_paths") or []) if isinstance(p, str) and p]
+    lock_path_str = (batch.get("scope_lock_path") or "").strip()
+    lock_sha_expected = (batch.get("scope_lock_sha256") or "").strip()
+    if lock_path_str or lock_sha_expected:
+        lp = Path(lock_path_str) if lock_path_str else None
+        if lp is None or not lp.is_file():
+            errors.append("越界修改（scope_lock_tampered）：缺少范围锁文件，拒绝签收")
+        else:
+            try:
+                lock_obj = json.loads(lp.read_text(encoding="utf-8"))
+                locked_paths = list(lock_obj.get("locked_allowed_paths") or [])
+                canonical_sha = hashlib.sha256(
+                    json.dumps(locked_paths, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+                if lock_sha_expected and (lock_obj.get("locked_sha256") != lock_sha_expected or canonical_sha != lock_sha_expected):
+                    errors.append("越界修改（scope_lock_tampered）：范围锁 SHA-256 校验不匹配")
+                elif locked_paths and (not allowed_paths or not set(allowed_paths).issubset(set(locked_paths))):
+                    errors.append("越界修改（scope_lock_tampered）：batch allowed_paths 越出已锁定白名单")
+            except (OSError, json.JSONDecodeError, TypeError) as exc:
+                errors.append(f"越界修改（scope_lock_tampered）：范围锁解析失败（{exc}）")
+
+    if allowed_paths:
+        changed_file = raw / "git.changed_files.txt"
+        if (
+            snap_meta is None
+            or snap_meta.get("base_status") == "not_git_repo"
+            or not changed_file.is_file()
+        ):
+            errors.append("越界修改（allowed_paths）：缺少 git.changed_files.txt 变更清单，无法核验范围")
+        else:
+            exempt = {
+                p.replace("\\", "/")
+                for p in (batch.get("allowed_paths_exempt") or [])
+                if isinstance(p, str) and p
+            }
+            disallowed: set[str] = set()
+            for raw_line in changed_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = raw_line.split("\t")
+                candidates = parts[1:] if len(parts) > 1 else parts
+                for raw_rel in candidates:
+                    rel = raw_rel.strip().replace("\\", "/")
+                    if not rel or rel in exempt:
+                        continue
+                    if not any(_path_glob_match(rel, pat) for pat in allowed_paths):
+                        disallowed.add(rel)
+            if disallowed:
+                ordered = sorted(disallowed)
+                shown = ", ".join(ordered[:20])
+                suffix = f" 等 {len(ordered)} 个" if len(ordered) > 20 else ""
+                errors.append(f"越界修改（allowed_paths）：{shown}{suffix}")
 
     log_file = raw / "git.log.txt"
     log_text = ""
@@ -674,6 +836,10 @@ def _is_pass_verdict_line(line: str) -> bool:
     return bool(VERDICT_PASS_RE.match((line or "").strip()))
 
 
+def _has_verified_real_chain_evidence(text: str) -> bool:
+    return bool(REAL_CHAIN_VERIFIED_RE.search(text or "") and not REAL_CHAIN_MISSING_RE.search(text or ""))
+
+
 def _extract_verdict_line(text: str) -> str:
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     if not lines:
@@ -710,6 +876,7 @@ def _write_report_and_receipt(
     failure_signature: str | None = None,
     verify_error_excerpt: str = "",
     risk_escalated_paths: list[str] | None = None,
+    real_chain_evidence_verified: bool | None = None,
 ) -> None:
     ev_result = "pass" if passed else "fail"
     first_line = _extract_verdict_line(text)
@@ -749,6 +916,12 @@ def _write_report_and_receipt(
         "failure_signature": failure_signature,
         "verify_error_excerpt": verify_error_excerpt,
         "risk_escalated_paths": risk_escalated_paths or [],
+        "allowed_paths": batch.get("allowed_paths") or [],
+        "scope_lock_status": batch.get("scope_lock_status") or "unlocked",
+        "scope_lock_origin": batch.get("scope_lock_origin") or "",
+        "scope_lock_sha256": batch.get("scope_lock_sha256") or "",
+        "require_real_chain": bool(batch.get("require_real_chain", False)),
+        "real_chain_evidence_verified": real_chain_evidence_verified,
         "veto_errors": veto_errors or [],
         "first_line": first_line,
         "report_path": str(ev / "report.md"),
@@ -828,6 +1001,7 @@ def launch(batch, a, run, attempt, resume, ev):
     failure_kind: str | None = None
     failure_signature: str | None = None
     verify_error_excerpt: str = ""
+    fallback_cmd: list[str] | None = None
     work_cwd = batch.get("verify_cwd") or a.cwd
     if batch["mode"] == "stub":
         cmd = batch["cli_cmd"] + [batch["stub_mode"], resume or "NULL_RESUME"]
@@ -903,11 +1077,17 @@ def launch(batch, a, run, attempt, resume, ev):
 
         veto_errors = evaluate_deterministic_vetoes(batch, snap_meta, raw)
         if veto_errors:
-            failure_kind = (
-                "empty_test_execution"
-                if any("empty_test_execution" in err for err in veto_errors)
-                else "deterministic_veto"
-            )
+            if any("empty_test_execution" in err for err in veto_errors):
+                failure_kind = "empty_test_execution"
+            elif any("mock_only_verification" in err for err in veto_errors):
+                failure_kind = "mock_only_verification"
+            elif any(
+                err.startswith(("越界修改（allowed_paths）", "越界修改（scope_lock_tampered）"))
+                for err in veto_errors
+            ):
+                failure_kind = "scope_violation"
+            else:
+                failure_kind = "deterministic_veto"
             verify_error_excerpt = _redact_sensitive_text(combined_verify_out)
             failure_signature = _compute_failure_signature(
                 failure_kind, v_code, "\n".join(veto_errors) + "\n" + combined_verify_out
@@ -947,18 +1127,25 @@ def launch(batch, a, run, attempt, resume, ev):
         prompt = batch["pi_prompt"].replace("{RAW}", str(raw)).replace("{CWD}", str(work_cwd))
         effective_pi_cmd = list(batch["pi_cmd"])
         effective_read_dirs = list(batch.get("extra_read_dirs") or [])
+        require_real_chain = bool(batch.get("require_real_chain", False))
         if review_profile == "fast":
             risk_escalated_paths = _detect_escalated_paths_from_changed_file(raw / "git.changed_files.txt")
-            if risk_escalated_paths:
+            if risk_escalated_paths or require_real_chain:
                 if not batch.get("model_explicit", False):
-                    effective_pi_cmd = _upgrade_cmd_model_to_high(effective_pi_cmd)
-                hunt_ref_str = (batch.get("hunt_ref") or "").strip() or str(
-                    Path(__file__).resolve().parent.parent / "references" / "autoloop-review-hunt.md"
-                )
+                    effective_pi_cmd = _upgrade_cmd_model_to_high(
+                        effective_pi_cmd,
+                        batch.get("escalated_pi_cmd") or None,
+                    )
+                default_hunt = Path(__file__).resolve().parent.parent / "references" / "autoloop-review-hunt.md"
+                if not default_hunt.is_file():
+                    default_hunt = Path(__file__).resolve().parent / "review-hunt.md"
+                hunt_ref_str = (batch.get("hunt_ref") or "").strip() or str(default_hunt)
                 hunt_dir_str = (batch.get("hunt_dir") or "").strip() or str(Path(hunt_ref_str).parent)
                 if hunt_dir_str and os.path.isdir(hunt_dir_str) and hunt_dir_str not in effective_read_dirs:
                     effective_read_dirs.append(hunt_dir_str)
                 prompt += FAST_HUNT_ESCALATION_ADDENDUM.format(HUNT_REF=hunt_ref_str)
+        if require_real_chain:
+            prompt += REAL_CHAIN_REVIEW_ADDENDUM
 
         if batch.get("reviewer_driver") == "agy":
             add_dirs: list[str] = []
@@ -972,12 +1159,16 @@ def launch(batch, a, run, attempt, resume, ev):
             dir_flags: list[str] = []
             for d in add_dirs:
                 dir_flags.extend(["--add-dir", d])
-            cmd = (
-                effective_pi_cmd
-                + dir_flags
-                + (["--conversation", resume] if resume else [])
-                + ["-p", prompt]
-            )
+            tail_flags = dir_flags + (["--conversation", resume] if resume else []) + ["-p", prompt]
+            cmd = effective_pi_cmd + tail_flags
+            raw_fb = batch.get("fallback_pi_cmd")
+            if (
+                isinstance(raw_fb, list)
+                and raw_fb
+                and not batch.get("model_explicit", False)
+                and _extract_model_arg(raw_fb).lower() != _extract_model_arg(effective_pi_cmd).lower()
+            ):
+                fallback_cmd = list(raw_fb) + tail_flags
         else:
             cmd = (
                 effective_pi_cmd
@@ -986,57 +1177,68 @@ def launch(batch, a, run, attempt, resume, ev):
                 + [prompt]
             )
 
-    (raw / "cli.argv.json").write_text(json.dumps(cmd, ensure_ascii=False, indent=2) + "\n")
-    session, started, lines = None, False, []
-    with open(raw / "cli.stdout", "w") as out, open(raw / "cli.stderr", "w") as err_f:
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=work_cwd,
-                stdout=subprocess.PIPE,
-                stderr=err_f,
-                text=True,
-                start_new_session=True,
-            )
-        except OSError as exc:
-            err_f.write(f"{exc}\n")
-            err_f.flush()
-            code = 127 if isinstance(exc, FileNotFoundError) else 126
-        else:
-            prev_cli_sigterm = signal.getsignal(signal.SIGTERM)
-
-            def _forward_cli_sigterm(signum, _frame):
-                _kill_proc_group(proc)
-                raise SystemExit(128 + signum)
-
-            signal.signal(signal.SIGTERM, _forward_cli_sigterm)
+    def _run_reviewer_once(run_cmd: list[str]) -> tuple[int, str | None, bool, list[str], str]:
+        (raw / "cli.argv.json").write_text(json.dumps(run_cmd, ensure_ascii=False, indent=2) + "\n")
+        loc_session, loc_started, loc_lines = None, False, []
+        with open(raw / "cli.stdout", "w") as out, open(raw / "cli.stderr", "w") as err_f:
             try:
-                for line in proc.stdout:
-                    out.write(line)
-                    out.flush()
-                    lines.append(line.rstrip("\n"))
-                    if batch["mode"] == "stub":
-                        if line.startswith("SESSION:"):
-                            session = line.split(":", 1)[1].strip()
-                        hit = line.startswith("STARTED")
-                    else:
-                        event = _safe_parse_json_line(line)
-                        if event.get("type") == "session":
-                            session = event.get("id")
-                            hit = True
-                        elif event.get("event") == "init":
-                            session = event.get("conversation_id") or (event.get("init") or {}).get("conversation_id")
-                            hit = True
-                        else:
-                            hit = False
-                    if hit and not started:
-                        started = True
-                        meta(session=session or a.session, started=True)
-                code = proc.wait()
-            finally:
-                signal.signal(signal.SIGTERM, prev_cli_sigterm)
+                proc = subprocess.Popen(
+                    run_cmd,
+                    cwd=work_cwd,
+                    stdout=subprocess.PIPE,
+                    stderr=err_f,
+                    text=True,
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                err_f.write(f"{exc}\n")
+                err_f.flush()
+                loc_code = 127 if isinstance(exc, FileNotFoundError) else 126
+            else:
+                prev_cli_sigterm = signal.getsignal(signal.SIGTERM)
 
-    err = (raw / "cli.stderr").read_text(errors="replace")
+                def _forward_cli_sigterm(signum, _frame):
+                    _kill_proc_group(proc)
+                    raise SystemExit(128 + signum)
+
+                signal.signal(signal.SIGTERM, _forward_cli_sigterm)
+                try:
+                    for line in proc.stdout:
+                        out.write(line)
+                        out.flush()
+                        loc_lines.append(line.rstrip("\n"))
+                        if batch["mode"] == "stub":
+                            if line.startswith("SESSION:"):
+                                loc_session = line.split(":", 1)[1].strip()
+                            hit = line.startswith("STARTED")
+                        else:
+                            event = _safe_parse_json_line(line)
+                            if event.get("type") == "session":
+                                loc_session = event.get("id")
+                                hit = True
+                            elif event.get("event") == "init":
+                                loc_session = event.get("conversation_id") or (event.get("init") or {}).get("conversation_id")
+                                hit = True
+                            else:
+                                hit = False
+                        if hit and not loc_started:
+                            loc_started = True
+                            meta(session=loc_session or a.session, started=True)
+                    loc_code = proc.wait()
+                finally:
+                    signal.signal(signal.SIGTERM, prev_cli_sigterm)
+        loc_err = (raw / "cli.stderr").read_text(errors="replace")
+        return loc_code, loc_session, loc_started, loc_lines, loc_err
+
+    code, session, started, lines, err = _run_reviewer_once(cmd)
+    if (
+        code != 0
+        and fallback_cmd is not None
+        and not GUARD_DENY_ERR_RE.search(err)
+        and MODEL_FALLBACK_ERR_RE.search(err)
+    ):
+        (raw / "cli.primary.stderr").write_text(err)
+        code, session, started, lines, err = _run_reviewer_once(fallback_cmd)
     (raw / "cli.exit").write_text(f"{code}\n")
     if code != 0:
         if started and not batch.get("allow_rerun", False):
@@ -1103,14 +1305,26 @@ def launch(batch, a, run, attempt, resume, ev):
         return 0
 
     first_line = _extract_verdict_line(text)
+    require_real_chain = bool(batch.get("require_real_chain", False))
+    real_chain_verified: bool | None = None
+    if require_real_chain:
+        real_chain_verified = _has_verified_real_chain_evidence(text)
+        if _is_pass_verdict_line(first_line) and not real_chain_verified:
+            veto_errors.append(
+                "真实链路验收未通过（mock_only_verification）：独立审查报告未给出有效 `REAL_CHAIN_EVIDENCE: VERIFIED` 实测证据行，已强制改判 FAIL"
+            )
     passed = (
         (v_code == 0)
         and not veto_errors
         and _is_pass_verdict_line(first_line)
     )
     if not passed:
-        failure_kind = "review_rejected"
-        failure_signature = _compute_failure_signature(failure_kind, v_code, text)
+        if any("mock_only_verification" in e for e in veto_errors):
+            failure_kind = "mock_only_verification"
+            failure_signature = _compute_failure_signature(failure_kind, v_code, "\n".join(veto_errors) + "\n" + text)
+        else:
+            failure_kind = "review_rejected"
+            failure_signature = _compute_failure_signature(failure_kind, v_code, text)
     _write_report_and_receipt(
         batch=batch,
         ev=ev,
@@ -1128,6 +1342,7 @@ def launch(batch, a, run, attempt, resume, ev):
         failure_signature=failure_signature,
         verify_error_excerpt=verify_error_excerpt,
         risk_escalated_paths=risk_escalated_paths,
+        real_chain_evidence_verified=real_chain_verified,
     )
     meta(session=session, started=True, finished=True)
     print("报告已交付：治理结论见 report.md（" + first_line + "）", flush=True)

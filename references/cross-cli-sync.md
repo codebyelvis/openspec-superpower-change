@@ -34,10 +34,17 @@ Passing one or more explicit selectors switches to schema v2:
 ```text
 --select-file <skill-name>:<portable-relative-path>   # repeatable
 --select-managed-rule
+--exclude-target <pi|antigravity-cli|grok-cli>        # optional repeatable; requires --exclude-reason/--exclude-evidence/--exclude-resume
 ```
 
 Scoped mode is valid only for managed-rule version 6 and the exact target order
-`codex`, `pi`, `antigravity-cli`, `grok-cli`. Selectors are normalized into
+`codex`, `pi`, `antigravity-cli`, `grok-cli`. When a non-`codex` target is
+explicitly excluded (uninstalled, unsupported, or decoupled from manifest sync),
+`plan` records a validated `selection: "not-applicable"` / `result: "not-applicable"`
+entry (Codex-owned with reason, evidence, and resume condition) bound into
+`selection.excluded_targets`; direct mutation/verification against an excluded
+target fails closed while transaction sequencing and `verify-all` cover the
+active `required` targets and re-validate every target state. Selectors are normalized into
 manifest order; duplicate, unknown, unsafe, sensitive, empty, or
 not-target-complete selections are rejected before a plan is written. At least
 one file or the managed rule must be selected.

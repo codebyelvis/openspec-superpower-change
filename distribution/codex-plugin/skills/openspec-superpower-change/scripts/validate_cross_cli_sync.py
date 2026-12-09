@@ -2305,12 +2305,35 @@ def _ensure_private_directory(path: Path) -> Path:
     return directory
 
 
+def _active_targets(plan: dict) -> list[str]:
+    return [
+        tid
+        for tid in TARGET_ORDER
+        if plan["targets"][tid].get("selection") == "required"
+    ]
+
+
+def _excluded_targets(plan: dict) -> list[str]:
+    return [
+        tid
+        for tid in TARGET_ORDER
+        if plan["targets"][tid].get("selection") == "not-applicable"
+    ]
+
+
+def _assert_active_target(plan: dict, target_id: str) -> None:
+    if target_id not in TARGET_IDS:
+        raise ValueError(f"unknown target: {target_id}")
+    if plan["targets"][target_id].get("selection") != "required":
+        raise ValueError(f"target is not-applicable in plan: {target_id}")
+
+
 def _assert_runtime_root_outside_discovery(
     plan: dict, runtime_root: Path, label: str
 ) -> Path:
     candidate = Path(runtime_root)
     resolved_candidate = candidate.resolve(strict=False)
-    for target_id in TARGET_ORDER:
+    for target_id in _active_targets(plan):
         discovery_root = Path(
             plan["targets"][target_id]["skills_root"]
         ).resolve(strict=True)
@@ -2390,6 +2413,7 @@ def _renameatx(
 def _target_transaction_lock(
     transaction_root: Path, target_id: str, plan: dict
 ):
+    _assert_active_target(plan, target_id)
     _assert_runtime_private_roots(plan, transaction_root=transaction_root)
     root = _ensure_private_directory(transaction_root)
     lock_path = root / f"{target_id}.lock"
@@ -2919,16 +2943,17 @@ def _assert_no_transaction_blockers(transaction_root: Path) -> None:
 
 
 def _require_prior_targets_verified(
-    transaction_root: Path, target_id: str, plan_sha256: str
+    transaction_root: Path, target_id: str, plan_sha256: str, active_targets: list[str] | None = None
 ) -> None:
     root = Path(transaction_root)
     _assert_no_transaction_blockers(root)
-    target_index = TARGET_ORDER.index(target_id)
-    for prior in TARGET_ORDER[:target_index]:
+    ordered = list(TARGET_ORDER) if active_targets is None else list(active_targets)
+    target_index = ordered.index(target_id)
+    for prior in ordered[:target_index]:
         receipt, _ = _read_receipt(_receipt_path_for(root, prior))
         if receipt["state"] != "verified" or receipt["plan_sha256"] != plan_sha256:
             raise ValueError(f"prior target is not verified: {prior}")
-    for later in TARGET_ORDER[target_index + 1 :]:
+    for later in ordered[target_index + 1 :]:
         if _receipt_path_for(root, later).exists():
             raise ValueError(f"later target already started: {later}")
 
@@ -2997,7 +3022,9 @@ def apply_target(
         transaction_root=transaction_root,
     )
     with _target_transaction_lock(transaction_root, target_id, plan):
-        _require_prior_targets_verified(transaction_root, target_id, plan_sha256)
+        _require_prior_targets_verified(
+            transaction_root, target_id, plan_sha256, active_targets=_active_targets(plan)
+        )
         if receipt_path.exists() or receipt_path.is_symlink():
             raise ValueError("transaction receipt already exists")
         _assert_target_prestate(plan, target_id)
@@ -3583,7 +3610,7 @@ def _grok_discovery_evidence(
 
     matching_targets = [
         target_id
-        for target_id in TARGET_ORDER
+        for target_id in _active_targets(plan)
         if os.path.normpath(plan["targets"][target_id]["skills_root"])
         == evidence["source_root"]
     ]
@@ -3858,7 +3885,7 @@ def recover_pending(
             "orphaned-receipt-temporary",
         )
         raise ValueError("orphaned receipt temporary blocks transaction recovery")
-    for target_id in TARGET_ORDER:
+    for target_id in _active_targets(plan):
         receipt_path = _receipt_path_for(root, target_id)
         backup_target = Path(backup_root) / target_id
         if not receipt_path.exists():
@@ -3914,7 +3941,16 @@ def verify_all_receipts(
     root = _ensure_private_directory(transaction_root)
     if list(root.glob("*.manual-disposition.json")) or _orphaned_receipt_temporaries(root):
         raise ValueError("transaction evidence contains blocked or orphaned state")
+    active = _active_targets(plan)
+    excluded = _excluded_targets(plan)
+    target_state_records: list[dict] = []
     for target_id in TARGET_ORDER:
+        if target_id in excluded:
+            state = dict(plan["targets"][target_id])
+            target_state_records.append(state)
+            if _receipt_path_for(root, target_id).exists():
+                raise ValueError(f"unexpected receipt for not-applicable target: {target_id}")
+            continue
         receipt, _ = _read_receipt(_receipt_path_for(root, target_id))
         if (
             receipt["target"] != target_id
@@ -3929,6 +3965,24 @@ def verify_all_receipts(
             "content_verification_sha256"
         ]:
             raise ValueError(f"verified target content drift: {target_id}")
+        target_state_records.append(
+            {
+                "id": target_id,
+                "selection": "required",
+                "result": "pass",
+                "decision_owner": "codex",
+                "evidence": str(_receipt_path_for(root, target_id)),
+                "reason": plan["targets"][target_id]["reason"],
+                "resume_condition": plan["targets"][target_id]["resume_condition"],
+            }
+        )
+    _validate_target_states(
+        target_state_records,
+        allow_pending=False,
+        exact_target_order=TARGET_ORDER,
+    )
+    if excluded:
+        return {"verify_all": "pass", "targets": active, "not_applicable_targets": excluded}
     return {"verify_all": "pass", "targets": list(TARGET_ORDER)}
 
 
@@ -4380,25 +4434,27 @@ def _contained(root: Path, candidate: Path, label: str) -> Path:
     return candidate
 
 
-def _target_arguments(args) -> dict[str, dict[str, str]]:
-    return {
-        "codex": {
-            "skills_root": str(args.codex_skills_root.resolve()),
-            "rule_file": str(args.codex_rule_file.resolve()),
-        },
-        "pi": {
-            "skills_root": str(args.pi_skills_root.resolve()),
-            "rule_file": str(args.pi_rule_file.resolve()),
-        },
-        "antigravity-cli": {
-            "skills_root": str(args.antigravity_skills_root.resolve()),
-            "rule_file": str(args.antigravity_rule_file.resolve()),
-        },
-        "grok-cli": {
-            "skills_root": str(args.grok_skills_root.resolve()),
-            "rule_file": str(args.grok_rule_file.resolve()),
-        },
+def _target_arguments(args, excluded_targets: set[str] | None = None) -> dict[str, dict[str, str]]:
+    excluded = excluded_targets or set()
+    mapping = {
+        "codex": ("codex_skills_root", "codex_rule_file"),
+        "pi": ("pi_skills_root", "pi_rule_file"),
+        "antigravity-cli": ("antigravity_skills_root", "antigravity_rule_file"),
+        "grok-cli": ("grok_skills_root", "grok_rule_file"),
     }
+    resolved: dict[str, dict[str, str]] = {}
+    for target_id, (skills_attr, rule_attr) in mapping.items():
+        if target_id in excluded:
+            continue
+        sr = getattr(args, skills_attr, None)
+        rf = getattr(args, rule_attr, None)
+        if sr is None or rf is None:
+            raise ValueError(f"missing required path arguments for active target: {target_id}")
+        resolved[target_id] = {
+            "skills_root": str(sr.resolve()),
+            "rule_file": str(rf.resolve()),
+        }
+    return resolved
 
 
 def _sandbox_literal(path: Path) -> str:
@@ -6089,10 +6145,48 @@ def generate_plan(args) -> dict:
     for alias, root in sources.items():
         if not root.is_dir() or root.is_symlink():
             raise ValueError(f"invalid {alias} source root: {root}")
-    target_paths = _target_arguments(args)
+    raw_excluded = getattr(args, "exclude_target", None) or []
+    excluded_set: set[str] = set()
+    for tid in raw_excluded:
+        if tid not in TARGET_IDS or tid == "codex":
+            raise ValueError(f"invalid or forbidden excluded target: {tid}")
+        excluded_set.add(tid)
+    excluded_list = [tid for tid in TARGET_ORDER if tid in excluded_set]
+    exclude_reason = (getattr(args, "exclude_reason", "") or "").strip()
+    exclude_evidence = (getattr(args, "exclude_evidence", "") or "").strip()
+    exclude_resume = (getattr(args, "exclude_resume", "") or "").strip()
+    if excluded_list:
+        if not scoped:
+            raise ValueError(
+                "--exclude-target requires scoped plan mode (--select-file or --select-managed-rule)"
+            )
+        if not all(_nonblank(v) for v in (exclude_reason, exclude_evidence, exclude_resume)):
+            raise ValueError(
+                "--exclude-target requires non-blank --exclude-reason, --exclude-evidence, and --exclude-resume"
+            )
+    target_paths = _target_arguments(args, excluded_targets=excluded_set)
     target_states = {item["id"]: dict(item) for item in manifest["targets"]}
+    for tid in excluded_list:
+        target_states[tid] = {
+            "id": tid,
+            "selection": "not-applicable",
+            "result": "not-applicable",
+            "decision_owner": "codex",
+            "evidence": exclude_evidence,
+            "reason": exclude_reason,
+            "resume_condition": exclude_resume,
+        }
+    _validate_target_states(
+        [target_states[tid] for tid in TARGET_ORDER],
+        allow_pending=True,
+        exact_target_order=TARGET_ORDER,
+    )
     targets: dict[str, dict] = {}
-    for target_id, paths in target_paths.items():
+    for target_id in TARGET_ORDER:
+        if target_id in excluded_set:
+            targets[target_id] = dict(target_states[target_id])
+            continue
+        paths = target_paths[target_id]
         skills_root = Path(paths["skills_root"])
         rule_file = Path(paths["rule_file"])
         if not skills_root.is_dir() or skills_root.is_symlink():
@@ -6116,6 +6210,8 @@ def generate_plan(args) -> dict:
             digest = _sha256(source)
             pair = (skill["name"], item["path"])
             for target_id in item["targets"]:
+                if target_id in excluded_set:
+                    continue
                 skills_root = Path(targets[target_id]["skills_root"])
                 destination = skills_root / skill["name"] / Path(item["path"])
                 _contained(skills_root, destination, "skill destination")
@@ -6152,6 +6248,8 @@ def generate_plan(args) -> dict:
 
     canonical_rule = rule_source.read_text(encoding="utf-8")
     for target_id, target in targets.items():
+        if target_id in excluded_set:
+            continue
         skills_root = Path(target["skills_root"])
         assertion_groups: dict[str, list[dict]] = {}
         for item in target["assertions"]:
@@ -6174,6 +6272,9 @@ def generate_plan(args) -> dict:
     scoped_targets = {}
     for target_id, target in targets.items():
         state = {key: target[key] for key in target_states[target_id]}
+        if target_id in excluded_set:
+            scoped_targets[target_id] = state
+            continue
         scoped_targets[target_id] = {
             **state,
             "skills_root": target["skills_root"],
@@ -6185,15 +6286,18 @@ def generate_plan(args) -> dict:
                 "pre_state": target["rule_pre_state"],
             },
         }
+    selection_obj: dict = {
+        "files": normalized_selection,
+        "managed_rule": managed_rule_selected,
+    }
+    if excluded_list:
+        selection_obj["excluded_targets"] = excluded_list
     return {
         "schema_version": 2,
         "manifest_path": str(manifest_path),
         "manifest_sha256": _sha256(manifest_path),
         "sources": {alias: str(root) for alias, root in sources.items()},
-        "selection": {
-            "files": normalized_selection,
-            "managed_rule": managed_rule_selected,
-        },
+        "selection": selection_obj,
         "managed_rules": managed_rules,
         "targets": scoped_targets,
     }
@@ -6228,6 +6332,11 @@ def _validate_v1_plan(plan: dict) -> dict:
         raise ValueError("sync plan managed-rule binding is stale or tampered")
     manifest_targets = {item["id"]: item for item in manifest["targets"]}
     state_fields = set(next(iter(manifest_targets.values())))
+    _validate_target_states(
+        [{key: plan["targets"][tid][key] for key in state_fields} for tid in TARGET_ORDER],
+        allow_pending=True,
+        exact_target_order=TARGET_ORDER,
+    )
     for target_id, target in plan["targets"].items():
         if not isinstance(target, dict) or set(target) != state_fields | {
             "skills_root", "rule_file", "rule_pre_state", "files"
@@ -6319,10 +6428,20 @@ def _validate_scoped_plan(plan: dict) -> dict:
         raise ValueError("scoped sync plan managed-rule binding is stale or tampered")
 
     selection = plan["selection"]
-    if not isinstance(selection, dict) or set(selection) != {"files", "managed_rule"}:
+    if not isinstance(selection, dict) or not ({"files", "managed_rule"} <= set(selection) <= {"files", "managed_rule", "excluded_targets"}):
         raise ValueError("scoped selection fields are invalid")
     if type(selection["managed_rule"]) is not bool or not isinstance(selection["files"], list):
         raise ValueError("scoped selection values are invalid")
+    excluded_in_sel = selection.get("excluded_targets")
+    if excluded_in_sel is not None:
+        if (
+            not isinstance(excluded_in_sel, list)
+            or not excluded_in_sel
+            or any(not isinstance(t, str) or t not in TARGET_IDS or t == "codex" for t in excluded_in_sel)
+            or excluded_in_sel != [t for t in TARGET_ORDER if t in excluded_in_sel]
+        ):
+            raise ValueError("scoped selection excluded_targets is invalid")
+    expected_excluded_set = set(excluded_in_sel or [])
     all_entries = []
     known: set[tuple[str, str]] = set()
     target_by_pair: dict[tuple[str, str], list[str]] = {}
@@ -6367,6 +6486,11 @@ def _validate_scoped_plan(plan: dict) -> dict:
 
     manifest_targets = {item["id"]: item for item in manifest["targets"]}
     state_fields = set(next(iter(manifest_targets.values())))
+    _validate_target_states(
+        [{key: plan["targets"][tid][key] for key in state_fields} for tid in TARGET_ORDER],
+        allow_pending=True,
+        exact_target_order=TARGET_ORDER,
+    )
 
     def validate_file_records(planned, expected, target_id, category):
         if not isinstance(planned, list) or len(planned) != len(expected):
@@ -6395,6 +6519,10 @@ def _validate_scoped_plan(plan: dict) -> dict:
             )
 
     for target_id, target in plan["targets"].items():
+        if target_id in expected_excluded_set:
+            if not isinstance(target, dict) or set(target) != state_fields or target.get("selection") != "not-applicable":
+                raise ValueError(f"scoped not-applicable target is stale or tampered: {target_id}")
+            continue
         expected_target_fields = state_fields | {
             "skills_root", "files", "assertions", "managed_rule"
         }
@@ -6487,6 +6615,7 @@ def _target_records(plan: dict, target_id: str) -> dict[str, list[dict]]:
 
 
 def _assert_target_prestate(plan: dict, target_id: str) -> bool:
+    _assert_active_target(plan, target_id)
     for item in _target_verification_items(plan, target_id):
         assert_destination_prestate(
             Path(item["destination"]),
@@ -6599,8 +6728,18 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--openspec-source", type=Path, required=True)
     plan.add_argument("--brief-source", type=Path, required=True)
     for prefix in ("codex", "pi", "antigravity", "grok"):
-        plan.add_argument(f"--{prefix}-skills-root", type=Path, required=True)
-        plan.add_argument(f"--{prefix}-rule-file", type=Path, required=True)
+        plan.add_argument(f"--{prefix}-skills-root", type=Path, default=None)
+        plan.add_argument(f"--{prefix}-rule-file", type=Path, default=None)
+    plan.add_argument(
+        "--exclude-target",
+        action="append",
+        choices=["pi", "antigravity-cli", "grok-cli"],
+        default=None,
+        help="mark a non-codex target as explicitly not-applicable in this plan (repeatable)",
+    )
+    plan.add_argument("--exclude-reason", default="", help="required condition reason for --exclude-target")
+    plan.add_argument("--exclude-evidence", default="", help="required evidence reference for --exclude-target")
+    plan.add_argument("--exclude-resume", default="", help="required resume condition for --exclude-target")
     plan.add_argument(
         "--select-file",
         action="append",
@@ -6740,7 +6879,7 @@ def main(argv=None) -> int:
             )
         elif args.command == "verify-prestate":
             plan = _read_plan(args.plan)
-            targets = list(TARGET_ORDER) if args.target == "all" else [args.target]
+            targets = _active_targets(plan) if args.target == "all" else [args.target]
             for target_id in targets:
                 _assert_target_prestate(plan, target_id)
             print(json.dumps({"prestate": "pass", "targets": targets}, sort_keys=True))

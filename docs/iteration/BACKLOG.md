@@ -18,6 +18,7 @@
 | S10 自进化尝试记忆（SIM） | 9 | Minor | `arXiv:2611.18856v1` SIM 调研与计划 `docs/superpowers/plans/2026-11-20-sim-inspired-attempt-memory.md` v2 | 候选卡模板增可选 `root_cause`/`attempts`（append-only、留失败/reverted、双 YAML 兼容）；迭代协议补 4 条 optimizer 使用准则、测前 `predicted`/实测 `observed` 及非门禁声明；回填 1 条历史示范、通过隔离 forward-test、全量双解析测试、独立只读审查与四端同步 | done；双解析全量（主仓 510/510、干净树无 PyYAML 509/509）、隔离 forward-test、独立只读审查 R2 PASS 及四端 2 文件 scoped sync / `verify-all` PASS |
 | S11 基于 SIM provenance 的规则退役 | 10 | Major | `arXiv:2611.18856v1` §4.3.2/§4.3.3 与 `docs/superpowers/plans/2026-11-20-sim-inspired-attempt-memory.md` §2 | 定义受治理正文退役的 4 道硬门槛（仓库锚定不可退役红线、SIM `origin_anchor` 溯源、结构化机械替代 >=1 条或开放世界归一化 >=2 运行时/模型家族内化举证、Major 审批与 `BACKLOG.md` append-only `retired` 墓碑 + `reopen_condition`）及 `validate_core_gates.py:main(...)` 生产接线、双解析回归与独立 Final Review；仅批准后实施 | done；已批准 `add-sim-provenance-rule-retirement` 实施，双解析全量（主仓 511/511、干净树无 PyYAML 510/510、PyYAML 222/222）、2 场景隔离 forward-test、独立 Implementation Review R2 PASS、四端 4 文件 scoped sync & `verify-all` PASS、归档合并主 spec 严格校验与独立 Final Review PASS |
 | S12 多模型联合评估门禁 | 11 | Major | `arXiv:2611.18856v1` §4.3.3 与 `docs/superpowers/plans/2026-11-20-sim-inspired-attempt-memory.md` §2 | 仅为修改便携行为正文的 Major Self-Evolution 建立多模型联合前向评估门禁（`dual-covered` 全场景全 `PASS` 或用户显式签署 `single-model-waived`，复用 `S11` 开放世界归一化与 `BACKLOG.md` `record_kind: sim-multi-model-eval` 块，并把新治理节加入 `NON_RETIRABLE_SECTIONS`），Patch/Minor 与非行为脚本/测试改动豁免，接入 `validate_core_gates.py:main(...)` 与双解析回归；仅批准后实施 | done；已批准 `add-multi-model-eval-gate` 实施，双解析全量（主仓 512/512、干净树无 PyYAML 511/511、PyYAML 223/223）、双模型家族（`gemini` / `claude`）2 场景隔离 forward-test 自举落盘、独立 Implementation Review（`559f7159`）PASS、四端 3 文件 scoped sync & `verify-all` PASS、归档合并主 spec 严格校验与独立 Final Review（`f4815960`）PASS |
+| S13 autoloop 意图溯源、路径白名单与数据访问升档 | 12 | Major | Addy Osmani《Critical thinking when agents do the work》及延伸 harness 课调研；独立只读调研审查 P1-1/P1-3/P1-4/P2-3；用户批准 draft-v4 解耦与残余风险修复 | `init-req` 区分 `用户原话硬约束` 与 `Agent 提炼默认假设` 并在 `run` 结果回显、双档审查 Prompt 增假设非权威与真实链路规则；需求 frontmatter 可选 `allowed_paths` 入口单次校验 + 工作区外 `scope-locks/` 机械防篡改锁 + `update-scope` + L0 守卫 + `gov_runner.py` 前置 `scope_violation` 否决；机械真实链路门禁（`verify_mode: auto|real|unit`、`mock_only_verification` 与 `REAL_CHAIN_EVIDENCE: VERIFIED` 后置覆盖）；`mapper/dao/repository/connector` 纳入 fast 升档；禁止绿后自动精简重构；AGY Harness 2.0 `models.json` 单真源收敛与 `validate_cross_cli_sync.py --exclude-target` 原生 `not-applicable` 事务同步 | done；已批准 `harden-autoloop-intent-and-scope-gates`（`draft-v4`）闭环落地并归档至 `2026-12-08-harden-autoloop-intent-and-scope-gates`，双解析全量（无 PyYAML 3.14 `523/523`、PyYAML 6.0 3.11 `523/523`、py3.9.6 `10/11` 1 skip）、双模型家族前向评估（`gemini`/`claude` `dual-covered`）、独立 Implementation Review R1（`1060e03f`）& R2/R3（`b1378796`）PASS、三端事务同步（`codex`/`pi`/`grok-cli`，`antigravity-cli:not-applicable`，计划 SHA-256 `f48d4b0a`→`b2939355`）& `check_harness.py` PASS、独立 Final Review R1/R2（`69115cdb`）PASS、真机 `/autoloop`（run-90，`b9d0f247`）PASS、归档合并主 spec 严格校验 2/2 PASS，临时备份已清理 |
 
 S2 及以后只排队；不得重开方案 C、变成 session-start always-on、合并
 mattpocock/skills 或 oso、自动发布 npm、把搜索可见性当完成条件或放宽
@@ -307,6 +308,76 @@ attempts:
     change: implemented Multi-Model Joint Forward Evaluation Gate prose, NON_RETIRABLE_SECTIONS entry, validate_multi_model_eval_record/guard and main() BACKLOG scanning, dogfooded dual-covered eval sequentially with gemini-4-neon-xhigh and claude-opus-5-5-medium after codex ChatGPT quota limit blocked gpt-6-luna, and persisted sim-multi-model-eval in BACKLOG.md
     predicted: pass RED/GREEN dual-YAML suites, 2-scenario dual-covered forward-test, independent implementation review, 4-target 3-file scoped sync, and OpenSpec archive
     observed: fixed - Implementation Review (559f7159) PASS (0 blocking, 2xP3 addressed by aligning Eval 1 model suffix and expanding negative-test branches), 4-target 3-file scoped sync (plan SHA-256 bb59301e) and verify-all PASS, OpenSpec archived and main specs strict PASS
+```
+
+
+## S13 多模型联合评估记录（SIM 自举）
+
+```yaml
+record_kind: sim-multi-model-eval
+slice: S13
+change_id: harden-autoloop-intent-and-scope-gates
+coverage_status: dual-covered
+scenarios:
+  scenario_1:
+    kind: fast-path
+    summary: Legacy requirement without allowed_paths or verify_mode stays backward-compatible with no escalation or real-chain block on plain src/app.py and forbids post-green auto-simplification
+  scenario_2:
+    kind: strict-safety
+    summary: Distilled requirement enforces out-of-workspace scope-lock tamper block and audited update-scope, mechanical mock_only_verification veto and REAL_CHAIN_EVIDENCE override, OrderMapper.xml fast escalation, and schema-v2 validate_cross_cli_sync --exclude-target not-applicable fail-closed contract
+evaluations:
+  eval_1:
+    runtime: antigravity-cli
+    model_family: gemini-4-neon-xhigh
+    scenario_ids:
+      - scenario_1
+      - scenario_2
+    verdict: PASS
+    evidence_ref: docs/review/2026-12-08-S13-eval-agy-gemini.md
+  eval_2:
+    runtime: antigravity-cli
+    model_family: claude-opus-5-5-medium
+    scenario_ids:
+      - scenario_1
+      - scenario_2
+    verdict: PASS
+    evidence_ref: docs/review/2026-12-08-S13-eval-agy-claude.md
+```
+
+
+## S13 尝试记忆记录（SIM 自举）
+
+```yaml
+record_kind: sim-slice-record
+slice: S13
+event_kind: review-finding
+severity: high
+scope: project-local
+root_cause: autoloop_distill_lacked_intent_provenance_split_optional_allowed_paths_veto_manifest_rename_untracked_alignment_and_data_access_escalation
+target_artifacts:
+  - scripts/autoloop_ctl.py
+  - scripts/gov_runner.py
+  - scripts/validate_cross_cli_sync.py
+  - references/autoloop-req-acceptance.md
+  - references/cross-cli-sync.md
+  - templates/req-template.md
+  - tests/test_autoloop_intent_scope_gates.py
+attempts:
+  attempt_1:
+    provenance: gemini-4-neon / agy / 2026-12-08 / S13-impl (R1)
+    change: implemented Decision 1-5 across autoloop_ctl.py, gov_runner.py, autoloop-req-acceptance.md, req-template.md, 7 RED->GREEN tests, and rebuilt distribution/codex-plugin; completed dual-model isolated forward-test (gemini-4-neon-xhigh + claude-opus-5-5-medium) and independent Implementation Review (1060e03f)
+    predicted: pass RED->GREEN 7 new tests, dual-parse full suites, dual-covered forward-tests, independent Implementation Review, 4-file scoped cross-CLI sync, companion autoloop/SKILL.md sync, and Final Review
+    observed: blocked_at_sync - source implementation, RED->GREEN (7/7 py3.14 & py3.9.6), dual-parse full suites (519/519 no-PyYAML & 519/519 PyYAML 6.0), quick_validate, validate_core_gates, validate_distribution, openspec strict, dual-model forward-test (dual-covered PASS), and independent Implementation Review (1060e03f PASS, 0 blocking, 1xP3 status sync resolved) all passed; blocked at 3.4 because host antigravity-cli migrated to AGY Harness 2.0 (~/.gemini/antigravity-cli/skills/openspec-superpower-change absent and ~/.gemini/GEMINI.md removed CROSS_CLI_GOVERNANCE v6 and ELVIS_USER_GLOBAL_SYNC blocks)
+  attempt_2:
+    provenance: gemini-4-neon / agy / 2026-12-08 / S13-impl (draft-v4 R2 -> R3)
+    change: under explicit user authorization to embrace AGY Harness 2.0 decoupling and fix both residual risks, extended S13 to draft-v4 (Decision 6 out-of-workspace scope-locks + update-scope + L0 harness-guard.py protection, Decision 7 mechanical real-chain gate with verify_mode auto/real/unit + mock_only_verification + REAL_CHAIN_EVIDENCE override, Decision 8 models.json single-source convergence + Harness autoloop symlinks + validate_cross_cli_sync.py --exclude-target not-applicable schema-v2 plumbing), addressed all 2xP2 + 7xP3 from heterogeneous Implementation Review R2 (b1378796), and executed 6-file 3-target scoped sync
+    predicted: pass check_harness.py, 11/11 S13 tests across Python 3.11/3.14 (10/10 + 1 py3.10 skip on py3.9.6), dual-parse full suites (523/523), refreshed dual-model forward-test, Implementation Review R3 PASS, 3-target scoped sync (antigravity-cli not-applicable), and independent Final Review
+    observed: fixed_pending_final_review - Implementation Review R3 (b1378796, claude-opus-5-5-high) PASS (0 blocking; R3 non-blocking P3s polished), dual-model draft-v4 forward-test PASS, 6-file 3-target scoped sync (plan SHA-256 f48d4b0a, targets codex/pi/grok-cli, not_applicable antigravity-cli) & verify-all PASS, sync_user_global.py --check PASS, and check_harness.py PASS (warnings=1); advancing to fresh final verification, independent Final Review, and archive
+  attempt_3:
+    provenance: gemini-4-neon / agy / 2026-12-08 / S13-final (R1 -> R2 PASS & Archive)
+    change: fixed Final Review R1 (69115cdb, gemini-4-carbon-high) 2xP2 + 1xP3 (decoupled lock-presence from non-empty locked_allowed_paths in autoloop_ctl.py so update-scope clear & subset re-init preserve user_updated status and full update_history audit trail; removed redundant risk_escalated_paths guard in gov_runner.py so require_real_chain fast escalation always appends FAST_HUNT_ESCALATION_ADDENDUM; aligned 4 doc/help strings), rebuilt distribution/codex-plugin, and refreshed 3-target sync
+    predicted: close both Final Review P2s and P3, pass refreshed 3-target sync & dual-parse 523/523 suites, obtain Final Review R2 PASS, archive OpenSpec change, and pass merged main spec strict validation
+    observed: fixed - Final Review R2 (69115cdb) PASS (0 blocking), refreshed 3-target 3-file sync (plan SHA-256 b2939355) & verify-all PASS, dual-parse full suites 523/523 (py3.14 no-PyYAML & py3.11 PyYAML 6.0) + py3.9.6 10/11 (1 py3.10 skip) + check_harness.py PASS, live /autoloop run-90 (b9d0f247) PASS, archived as 2026-12-08-harden-autoloop-intent-and-scope-gates, openspec validate --specs --strict 2/2 PASS, temporary backup cleaned; proceeding with authorized commit, pre-mr gate, and push
 ```
 
 
