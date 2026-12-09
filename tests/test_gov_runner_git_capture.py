@@ -732,8 +732,8 @@ class GovRunnerGitCaptureTests(unittest.TestCase):
                 self.assertNotIn("implementation-high", rep)
 
         # 4. Cold-path amendment extraction & overview refresh
-        amend_ref = ROOT / "references/resume-context-amendments.md"
-        self.assertTrue(amend_ref.is_file(), "missing references/resume-context-amendments.md")
+        amend_ref = ROOT / "docs/legacy-v1/references/resume-context-amendments.md"
+        self.assertTrue(amend_ref.is_file(), "missing docs/legacy-v1/references/resume-context-amendments.md")
         amend_text = amend_ref.read_text(encoding="utf-8")
         for key in (
             "strict-local-reviewer-binding",
@@ -741,11 +741,11 @@ class GovRunnerGitCaptureTests(unittest.TestCase):
             "strict-local-control-plane-return",
         ):
             self.assertIn(key, amend_text)
-        approved_text = (ROOT / "references/approved-implementation-workflow.md").read_text(encoding="utf-8")
+        approved_text = (ROOT / "docs/legacy-v1/references/approved-implementation-workflow.md").read_text(encoding="utf-8")
         self.assertIn("references/resume-context-amendments.md", approved_text)
         self.assertLess(len(approved_text.splitlines()), 610)
 
-        overview_text = (ROOT / "references/workflow-overview.md").read_text(encoding="utf-8")
+        overview_text = (ROOT / "docs/legacy-v1/references/workflow-overview.md").read_text(encoding="utf-8")
         doc_wf_text = (ROOT / "docs/workflow.md").read_text(encoding="utf-8")
         self.assertNotIn("schema-3", overview_text)
         self.assertIn("schema-6", overview_text)
@@ -1481,7 +1481,7 @@ class GovRunnerGitCaptureTests(unittest.TestCase):
         self.assertFalse(res_merge_sec["ok"])
 
         # F6: COLD_PATH_START must partition only cold recovery tail, never hot execution trunk sections
-        approved_text = (ROOT / "references/approved-implementation-workflow.md").read_text(encoding="utf-8")
+        approved_text = (ROOT / "docs/legacy-v1/references/approved-implementation-workflow.md").read_text(encoding="utf-8")
         cold_pos = approved_text.index("<!-- COLD_PATH_START")
         resume_pos = approved_text.index("## Project Session Resume")
         for hot_heading in (

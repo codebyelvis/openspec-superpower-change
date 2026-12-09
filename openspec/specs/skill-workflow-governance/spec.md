@@ -9,23 +9,14 @@ completion rules for the `openspec-superpower-change` and
 
 ### Requirement: Deterministic skill routing
 
-`openspec-superpower-change` SHALL load only when the user explicitly requests
-OpenSpec, change gating, or routing, says 「迭代优化skill」, or explicitly requests
-archive/distillation. Ordinary
-implementation, typo correction, formatting, comments, non-contractual
-documentation, already-authorized same-scope continuation, and standalone
-read-only Review SHALL NOT automatically load this skill. Generic file or
-behavior changes alone SHALL NOT be matching triggers.
-
-This change SHALL preserve approval, evidence, completion, schema-6,
-control-plane ownership, production, credential, and destructive Git
-boundaries after entry. Not loading the skill SHALL NOT grant another actor
-canonical authority or waive an existing authorization or evidence requirement.
-Valid Handoff-backed batch governance SHALL remain available in the Companion
-under its existing contract; batch evidence SHALL NOT authorize final completion.
-
-The Router implementation target SHALL be
-`/Users/elvis/file/develop/opensource/openspec-superpower-change/SKILL.md`.
+`openspec-superpower-change` v2.0 SHALL load explicitly for OpenSpec, change
+gating, routing, 「迭代优化skill」, or explicit archive/distillation requests.
+Active v2.0 three-track routing, portable reference budgets, and bidirectional
+invariant enforcement are normatively governed by the new capability
+`skill-workflow-governance-v2`, while keeping explicit entry boundaries,
+approval, fresh evidence, independent read-only review, real-chain anti-mock
+honesty, S13 intent/scope guardrails, and user-owned Git/production/destructive
+boundaries invariant.
 
 #### Scenario: Explicit entry
 
@@ -72,8 +63,8 @@ The Router implementation target SHALL be
 #### Scenario: Final completion evidence
 
 - **WHEN** a governed whole-task completion decision is requested
-- **THEN** existing control-plane ownership and completion evidence requirements SHALL remain unchanged
-- **AND** the Companion SHALL NOT authorize final completion
+- **THEN** fresh verification evidence and independent read-only Review PASS SHALL remain mandatory
+- **AND** a standalone review or external batch evidence SHALL NOT self-authorize final completion
 - **AND** this authority boundary SHALL NOT broaden the explicit autoload triggers
 
 ### Requirement: Non-duplicated OpenSpec and Superpowers ownership
@@ -93,136 +84,6 @@ granting Git permission.
 - **WHEN** a Superpowers plan is prepared for execution
 - **THEN** `git add`, `git commit`, and `git push` steps are removed or blocked
 - **AND** the plan itself does not count as authorization
-
-### Requirement: Mandatory review correction loop
-
-Every implementation path SHALL complete a current-revision Preflight Review,
-verification, and post-implementation Review before completion. Gate-bearing
-Preflight SHALL retain exactly `PASS` and `BLOCKED` results.
-`FULL_PREFLIGHT` and `FOCUSED_RECHECK` are Review modes;
-`CONTROL_PLANE_ADJUDICATION` is an existing-control-plane convergence route
-outside Preflight Review, not a Review mode or canonical state.
-
-The first review in a lineage SHALL be `FULL_PREFLIGHT`, cover the complete
-prescribed matrix and an independent adversarial probe, and attest that all
-findings reasonably discoverable from supplied evidence were reported. Every
-blocking finding SHALL prevent execution.
-
-A revised artifact MAY use `FOCUSED_RECHECK` only when mechanical self-check
-passes; the same independent reviewer instance continues; scope, contract/spec,
-acceptance, risk/evidence profile, authority, assignments, allowed/forbidden
-files, branch/worktree, database/production, and Git/publication/deployment
-boundaries are each verified unchanged; and the diff is limited to declared
-finding corrections plus necessary adjacent edits.
-
-The existing Preflight Review artifact SHALL record mode; safe project-relative
-root/current artifact paths and whole-file SHA-256 values; safe project-relative
-parent Review path and whole-file SHA-256; attempt; exact reviewer product,
-contract-local instance ID, role, and capability profile; a same-reviewer value
-derived from immutable parent identity; an explicit protected-boundary checklist;
-declared finding IDs and section anchors;
-mechanical evidence; completeness; blocking findings; and recommendations. SHA
-values SHALL cover whole regular-file bytes exactly as stored without newline
-normalization. Root/current paths SHALL be identical logical paths; path drift
-and same-hash substitution at another path are invalid. Current SHA SHALL match
-the current regular non-symlink file. At full root, root/current SHA values SHALL
-match; after correction, the verified immutable parent Review SHALL anchor the
-historical root SHA and reviewer identity without requiring historical bytes at
-the mutated path. Every evidence reference SHALL resolve to a regular non-symlink
-file within project root. Missing legacy fields SHALL select full review.
-Invalid revision/parent binding, replacement reviewer, reviewer identity reused
-from author/executor, changed boundary, or undeclared diff SHALL prevent focused
-eligibility. This Review
-evidence SHALL NOT become a schema, Handoff field, task ledger, or canonical
-state.
-
-After two blocked Review results in one lineage, reviewer conflict, expanding
-correction scope, an unauthorized protected-boundary change, or a late ordinary
-finding that should have been detected during full review, the workflow SHALL
-route to `CONTROL_PLANE_ADJUDICATION`. An already-authorized boundary change
-SHALL start a new lineage at full review; an unauthorized change SHALL remain
-`BLOCKED` until adjudicated and then, if authorized, start a new full lineage.
-Adjudication MAY permit one terminal focused recheck after one consolidated
-correction bundle; terminal failure SHALL not reopen an unlimited loop.
-
-A non-blocking recommendation SHALL be optional and SHALL NOT contradict
-acceptance, safety, authority, evidence integrity, or deterministic execution.
-A non-actionable observation with actual residual risk SHALL remain separately
-classified as accepted residual risk with impact and owner or decision; it SHALL
-NOT be relabeled as a recommendation or unresolved actionable finding. P0/P1,
-security, integrity/data-loss, authority, scope, contract, risk, acceptance,
-forbidden-effect, false-evidence, and non-executable-plan findings SHALL remain
-blocking in every mode.
-
-#### Scenario: First review is complete
-
-- **WHEN** a Plan or Brief enters its first Preflight in a lineage
-- **THEN** `FULL_PREFLIGHT` covers the complete matrix and adversarial probe
-- **AND** reports all reasonably discoverable findings with completeness true
-
-#### Scenario: Same-scope mechanical correction
-
-- **GIVEN** a full review reported a bounded finding set
-- **AND** the same reviewer and every protected boundary remain unchanged
-- **WHEN** mechanical self-check passes and the diff only closes those findings
-- **THEN** the next Review uses `FOCUSED_RECHECK`
-- **AND** unaffected full-review work is not replayed
-
-#### Scenario: Protected boundary changes
-
-- **WHEN** any protected boundary or reviewer instance changes
-- **THEN** focused eligibility ends
-- **AND** an authorized revision starts a new full lineage while an unauthorized
-  revision remains blocked for adjudication
-
-#### Scenario: Legacy Review lacks convergence fields
-
-- **WHEN** historical Preflight Review evidence lacks the new record fields
-- **THEN** it remains historical evidence
-- **AND** the next Review uses `FULL_PREFLIGHT`
-
-#### Scenario: Safety finding appears during focused review
-
-- **WHEN** focused review identifies P0/P1, security, integrity/data-loss, or
-  authority risk
-- **THEN** Preflight is `BLOCKED`
-- **AND** completeness and retry limits do not suppress the finding
-
-#### Scenario: Reviewer serially adds earlier-discoverable finding
-
-- **GIVEN** full review attested completeness
-- **WHEN** focused review adds an ordinary finding already discoverable in the
-  root revision and not caused by correction
-- **THEN** it records a completeness breach
-- **AND** routes to adjudication instead of another serial Review loop
-
-#### Scenario: Two blocked rounds do not converge
-
-- **GIVEN** one full Review and one focused recheck are both blocked
-- **WHEN** another retry would begin
-- **THEN** control-plane adjudication consolidates the decision
-- **AND** at most one terminal focused recheck may follow
-
-#### Scenario: Non-blocking recommendation
-
-- **WHEN** optional improvement affects no acceptance, safety, authority,
-  evidence-integrity, or execution requirement
-- **THEN** Review records impact and owner/decision
-- **AND** recommendation alone does not change `PASS` to `BLOCKED`
-
-#### Scenario: Non-actionable residual risk remains distinct
-
-- **WHEN** Review observes actual residual risk that requires no current change
-- **THEN** it records accepted residual risk with impact and owner or decision
-- **AND** it is neither an optional recommendation nor unresolved finding
-
-#### Scenario: Later Reviews remain mandatory
-
-- **WHEN** Plan Preflight passes
-- **THEN** profile-appropriate verification and Implementation Review remain
-  mandatory
-- **AND** completion still requires fresh final verification, Final Review, and
-  Completion Contract
 
 ### Requirement: Canonical auditable handoff state
 Handoff-backed external execution SHALL use schema version 3 with exactly one
@@ -631,65 +492,24 @@ review.
 - **THEN** focused recheck is forbidden
 - **AND** full control-plane review is required
 
-### Requirement: Phase-aware Superpowers activation
-
-The workflow SHALL select Superpowers sub-skills from the current task phase,
-unresolved material decisions, and implementation risk. Generic creation or
-modification wording alone SHALL NOT activate a sub-skill.
-
-#### Scenario: Broad skill metadata also matches
-
-- **GIVEN** a state-changing request matches both the change gate and broad Superpowers metadata
-- **WHEN** skill routing begins
-- **THEN** the shared managed governance rule routes the request through change-gate phase classification first
-- **AND** only the Superpowers sub-skills selected by that classification apply to the current phase
-- **AND** a selected sub-skill retains its complete rules and HARD-GATE behavior
-
-#### Scenario: Fully specified proposal-only change
-
-- **GIVEN** the user requests only OpenSpec proposal/spec/design/tasks artifacts
-- **AND** repository facts plus the request define a testable contract without a material unresolved decision
-- **WHEN** Gate 0 classifies the current phase
-- **THEN** it records no implementation Superpowers sub-skill for proposal drafting
-- **AND** the workflow creates and strictly validates the OpenSpec artifacts
-- **AND** it stops for approval of the exact change-id before implementation
-
-#### Scenario: Material proposal ambiguity remains
-
-- **GIVEN** repository inspection cannot resolve a choice that changes scope, security, compatibility, data lifecycle, production authority, or testable acceptance
-- **WHEN** the proposal contract would otherwise choose that behavior for the user
-- **THEN** the workflow invokes `superpowers:brainstorming`
-- **AND** preserves its HARD-GATE after invocation
-- **AND** records the accepted decision in the single OpenSpec design/spec contract
-
-#### Scenario: Bounded proposal assumption
-
-- **GIVEN** a missing proposal detail is reversible at approval time
-- **AND** it is visible in the proposal/design
-- **AND** it does not decide security, compatibility, destructive migration, data lifecycle, production authority, or testable acceptance
-- **WHEN** the proposal is drafted
-- **THEN** the workflow MAY record that detail as an explicit bounded assumption
-- **AND** SHALL NOT invoke brainstorming solely because that assumption exists
-
-#### Scenario: Approved implementation begins
-
-- **GIVEN** the user has approved the exact OpenSpec change-id and scoped contract
-- **WHEN** the task transitions from proposal-only to implementation
-- **THEN** Gate 0 is refreshed for the implementation phase
-- **AND** multi-slice, strict, or external work retains its required planning, TDD, Preflight, Review, evidence, and verification discipline
-
 ### Requirement: Model-independent workflow weight
 
-The workflow SHALL NOT use a concrete model, vendor, or version name as a reason
-to bypass or require approval, evidence, Review, verification, or a Superpowers
-sub-skill. Workflow weight SHALL follow task facts and stable capability/risk
-profiles.
+Model identity, vendor, or version SHALL NEVER grant authority to bypass
+explicit user approval, OpenSpec Major boundaries, Git/production/destructive
+redlines, fresh verification evidence, real-chain anti-mock honesty, or
+independent read-only review.
+
+Process ceremony weight MAY be reduced through approved Major Self-Evolution
+under `skill-workflow-governance-v2` when deterministic mechanical guardrails
+(`autoloop_ctl.py`, `gov_runner.py`, validators, hooks) supersede prose
+policing or when S12 dual-model forward evaluation confirms frontier models
+internalize the workflow discipline.
 
 #### Scenario: Strong model is selected
 
 - **WHEN** a stronger or newer model executes a proposal-only or implementation task
-- **THEN** phase-aware routing applies without adding ceremony solely because the model changed
-- **AND** the model identity does not remove any gate required by the task's contract or risk
+- **THEN** lean track routing applies without adding ceremony solely because the model changed
+- **AND** the model identity does not remove any approval, Git, evidence, or independent Review gate required by the task's contract or risk
 
 ### Requirement: Request-scoped brief OpenSpec Review
 
@@ -1034,65 +854,6 @@ Superpowers HARD-GATE behavior without asserting hidden reasoning.
 - **THEN** the workflow records the limitation and residual risk
 - **AND** it does not report a measured optimization PASS
 
-### Requirement: Governed Caveman Lite output profile
-
-The Router SHALL provide an opt-in `governed-caveman-lite` presentation profile
-that can be activated with the canonical conversational phrase
-`OpenSpec 精简模式`. The profile SHALL use concise professional full sentences,
-SHALL remain active only for the current conversation until disabled with
-`OpenSpec 正常模式`, and SHALL work without a separately installed Caveman
-skill.
-
-The profile SHALL NOT alter request routing, OpenSpec approval, Superpowers
-selection, evidence profiles, Handoff state, Review, verification, completion,
-Git authority, or publication authority. Protected governance artifacts and
-safety-critical text SHALL remain structurally complete.
-
-#### Scenario: User enables the profile with the task
-
-- **WHEN** the user sends `OpenSpec 精简模式：<任务>`
-- **THEN** the Router handles the task under its normal governance route
-- **AND** ordinary chat uses concise professional full sentences
-- **AND** no separate Caveman skill is required
-
-#### Scenario: User enables the profile before the task
-
-- **WHEN** the user sends `OpenSpec 精简模式` before a later task
-- **THEN** the profile applies to later ordinary responses in the same conversation
-- **AND** the mode creates no workflow state or evidence artifact
-
-#### Scenario: User disables the profile
-
-- **GIVEN** the profile is active
-- **WHEN** the user sends `OpenSpec 正常模式`
-- **THEN** later responses return to normal output style
-- **AND** this latest explicit user instruction controls Router prose even if a
-  Caveman-style instruction was previously active
-- **AND** routing, approval, evidence, and task state remain unchanged
-
-#### Scenario: Conversation ends
-
-- **GIVEN** the profile is active
-- **WHEN** a new conversation begins
-- **THEN** the Router starts in normal output mode
-- **AND** no account, repository, or runtime preference is inferred
-
-#### Scenario: Protected governance content is produced
-
-- **GIVEN** the profile is active
-- **WHEN** the Router produces Gate 0, a mandatory governance-step or approval
-  field, an OpenSpec artifact, implementation plan, Handoff contract, evidence
-  artifact, state transition, final verification, final Review, critical
-  command, rollback instruction, security warning, or destructive confirmation
-- **THEN** every required field and ordering constraint remains present
-- **AND** governance clarity and safety override output compression
-
-#### Scenario: Default Router request omits the phrase
-
-- **WHEN** a normal Router request does not explicitly enable the profile
-- **THEN** the new profile is not forced on
-- **AND** existing output behavior remains compatible
-
 ### Requirement: Codex-specific Superpowers meta-entry boundary
 
 The Codex installation SHALL make `superpowers:using-superpowers` unavailable
@@ -1145,98 +906,6 @@ user-explicit invocation. This host-specific policy SHALL NOT alter the shared
 - **THEN** the exact pre-change source and runtime metadata state is restored
 - **AND** no fetch, merge, reset, clean, commit, push, or unrelated checkout
   mutation is used as the rollback mechanism
-
-### Requirement: Evidence-bounded Router selection of Superpowers methods
-
-The Router SHALL own the normative selection of zero or more Superpowers
-methods for governed work. It SHALL NOT require the user to name each selected
-method, and it SHALL NOT make a Router-required child explicit-only unless a
-supported Codex runtime proves native Router-to-child loading. User-explicit
-method requests SHALL remain subordinate to workflow, Git, and completion
-authority.
-
-#### Scenario: Native nested loading is unsupported
-
-- **GIVEN** an isolated supported-runtime probe shows user-explicit child
-  activation succeeds but Router-to-explicit-only-child activation is blocked
-- **WHEN** the Codex invocation policy is implemented
-- **THEN** Router-required child Skills remain eligible for native implicit
-  matching as defense in depth
-- **AND** the workflow does not claim mechanical suppression or complete Router
-  loading of those children
-
-#### Scenario: Future nested-loading policy is proposed
-
-- **WHEN** a later change proposes making a Router-required child explicit-only
-- **THEN** repeatable evidence identifies the loaded Router and complete child by
-  path or hash without shell/filesystem fallback or user `$child` input
-- **AND** it proves an unselected child remains absent and missing or duplicate
-  Router state fails closed
-- **AND** the new policy receives its own approved scope before implementation
-
-#### Scenario: User explicitly requests a state-changing sub-skill
-
-- **GIVEN** the user explicitly invokes a `$superpowers:*` method for work that
-  may change files or behavior, mutate Git, or decide whole-task completion
-- **WHEN** the method request is evaluated
-- **THEN** the Router completes Gate 0 before the method runs
-- **AND** the method request grants no independent workflow, Git, business, or
-  completion authority
-
-#### Scenario: Required Router is missing or ambiguous
-
-- **WHEN** state-changing, Git, or completion work cannot load exactly one
-  applicable Router contract
-- **THEN** the governed work is `BLOCKED`
-- **AND** no child Skill continues on implicit or user-explicit activation alone
-
-#### Scenario: Portable explicit-method precedence is synchronized
-
-- **WHEN** the strengthened explicit-method authority rule is implemented
-- **THEN** versioned `CCG-014` covers both broad metadata and user-explicit
-  `$superpowers:*` requests on every declared required runtime
-- **AND** managed-rule version 5 retains invariant IDs `CCG-001` through
-  `CCG-015` and passes cross-target parity validation
-
-#### Scenario: Diagnose-only work discovers a fix
-
-- **GIVEN** the request is explicitly diagnose-only
-- **WHEN** read-only domain inspection or `systematic-debugging` identifies a
-  candidate fix
-- **THEN** diagnosis stops before any state change
-- **AND** the fix is reclassified through the Router before implementation
-
-#### Scenario: Read-only Review is classified
-
-- **WHEN** the user requests ordinary diff, Report, evidence, or non-backend-
-  specialty architecture Review without fixes or final-completion authority
-- **THEN** ordinary diff, Report, and evidence Review use the Companion
-  standalone route, while non-backend-specialty architecture, OpenSpec,
-  authorization, and whole-task completion Review remain Router Review-only work
-- **AND** only explicit backend architecture specialty intent may use
-  `backend-architecture-review` as the bounded read-only exception defined by
-  this change
-
-#### Scenario: Proposal-only route is fully specified
-
-- **GIVEN** a proposal-only request has no material unresolved decision
-- **WHEN** Gate 0 classifies it
-- **THEN** the Router records Superpowers `none`, creates and validates only the
-  OpenSpec artifacts, and stops for exact approval
-- **AND** implementation planning, TDD, or execution does not begin
-
-#### Scenario: Sub-skill requests another phase
-
-- **WHEN** a selected child requests a later Superpowers phase
-- **THEN** control returns to Router classification
-- **AND** each phase and Skill is selected at most once for the bounded route
-- **AND** unresolved or cyclic selection is `BLOCKED`
-
-#### Scenario: Whole-task completion is requested
-
-- **WHEN** a child Skill supplies verification or Review evidence
-- **THEN** the Router-owned Completion Contract evaluates the whole task
-- **AND** child evidence alone cannot authorize completion
 
 ### Requirement: Explicit lightweight backend architecture Review
 
@@ -1630,32 +1299,19 @@ The workflow SHALL stop the affected action when the task type changes, a new ro
 - **THEN** the agent SHALL produce a report plus one suggested slice
 - **AND** the agent SHALL NOT implement that slice as part of making the step concrete
 
-### Requirement: Explicit Gate 0 task type recording and numeric round budget fallback
-
-Gate 0 SHALL record the task type explicitly (`VERIFY`, `DIAGNOSE`, `FIX`, or `REVIEW`) to provide an objective baseline for task-type change stops. If local instructions define no numeric round budget, numeric threshold stops SHALL be skipped, while boundary, new root cause, advisor-repeat, and two-failure stops SHALL remain fully binding.
-
-#### Scenario: Gate 0 records task type
-- **WHEN** recording Gate 0 facts before action
-- **THEN** the record SHALL include the current task classification (`VERIFY`, `DIAGNOSE`, `FIX`, or `REVIEW`)
-- **AND** any subsequent transition to a different task type SHALL trigger the task-type change stop
-
-#### Scenario: Missing local numeric round budget
-- **WHEN** the runtime environment or local instructions define no numeric round budget values
-- **THEN** the workflow SHALL skip numeric tool call, duration, or test count limits
-- **AND** the workflow SHALL NOT halt on an undefined numeric threshold
-- **AND** all non-numeric safety stops (physical boundary, two-failure, advisor-repeat) SHALL remain active
-
 ### Requirement: Pre-existing failure BLOCKED transition and bounded completion loops
 
-A required-check failure classified as pre-existing debt (`OUT_OF_SCOPE_PREEXISTING_DEBT`) SHALL NOT enter self-repair and SHALL transition to `BLOCKED` with `blocker_owner: user`. The two-failure stop in `SKILL.md` SHALL bound every `fix -> verify -> Review` loop in `completion-contract.md`.
+A required-check failure classified as pre-existing debt (`OUT_OF_SCOPE_PREEXISTING_DEBT`) SHALL NOT enter self-repair and SHALL transition to `BLOCKED` with `blocker_owner: user`. The two-failure stop in `SKILL.md` SHALL bound every `fix -> verify -> Review` loop in `references/completion-and-evidence.md`.
 
 #### Scenario: Pre-existing failure halts without repair loop
+
 - **WHEN** a required verification check fails during task completion due to an out-of-scope pre-existing defect
 - **THEN** the workflow SHALL NOT route the failure to self-repair
 - **AND** the workflow SHALL record a `BLOCKED` status with `blocker_owner: user`
 - **AND** the completion claim SHALL pause until the user confirms a separate fix slice or approves a baseline exception
 
 #### Scenario: Completion loop respects two-failure stop
+
 - **WHEN** an in-scope fix slice fails verification twice during completion verification
 - **THEN** the workflow SHALL halt completion as `BLOCKED`
 - **AND** the agent SHALL NOT attempt a third edit or alternate hypothesis in that round
@@ -1669,87 +1325,6 @@ When the user specifies closed-loop execution or delegates intermediate checks/a
 - **AND** intermediate verification and review PASS evidence is established for the current slice
 - **THEN** the workflow SHALL advance directly to the next authorized slice
 - **AND** the workflow SHALL NOT halt solely to ask the user whether to continue
-
-### Requirement: Plan-anchored cohesive execution and lazy state
-
-For OpenSpec-backed work, when the approved OpenSpec `design.md` and `tasks.md`
-already define the Four Hard Anchors—(1) allowed and forbidden file scope,
-(2) target interfaces and `path:line` code facts, (3) coarse-grained cohesive
-batches, and (4) exact regression test commands and assertions—those approved
-OpenSpec artifacts SHALL serve directly as the executable Plan without requiring
-a duplicate Superpowers `implementation-plan.md` or standalone local Preflight
-JSON artifacts before local execution. A separate Plan is required only when
-the approved OpenSpec artifacts omit those executable anchors or when
-multi-slice/external coordination requires a distinct execution breakdown.
-
-Execution SHALL default to coarse-grained cohesive business batches rather than
-per-file or micro-step gates. Inside an approved batch, the executor MAY iterate
-freely on implementation and tests without standalone intermediate JSON files
-(`red-green.json`, `native-green.json`), recording a concise inline RED-to-GREEN
-proof (failing test name, non-zero exit code, and one-line failure summary
-before the fix, followed by passing command and exit code `0`) in the final
-verification or Review report.
-
-Localized bugfixes restoring intended behavior MAY use Direct Change without a
-pre-existing approved spec path in Gate 0 when three conditions hold:
-(1) a failing-then-passing regression test proves the restoration,
-(2) no external API, schema, permission, compatibility, or lifecycle contract
-changes, and (3) the change is bounded by the localized diff.
-
-For local `compact` and `standard` work, `docs/agent-collab/<change-id>/status.md`
-and `## Resume Context` SHALL be created lazily only before an intentional stop,
-context compaction, or cross-window/external handoff. Local `strict` and
-`self-evolution` work SHALL create `status.md` at approval and refresh it at
-review and completion boundaries rather than every micro-step. In all Session
-Resume records, `verified_revision.inputs` SHALL include only verified source,
-rule, configuration, and test files, and SHALL exclude `CHANGELOG.md`, task
-ledgers, and historical Review or Evidence reports so closeout updates do not
-invalidate the verified source fingerprint.
-
-`references/approved-implementation-workflow.md` SHALL partition its everyday
-execution trunk from its cold-path recovery sections (`Project Session Resume`,
-blocked-context amendment, and control-plane rebind/return) via an explicit
-cold-path marker so routine single-window execution does not preload recovery
-rules.
-
-#### Scenario: Four-anchor OpenSpec serves directly as executable Plan
-
-- **GIVEN** an approved OpenSpec change defines allowed/forbidden file scope,
-  `path:line` code facts, cohesive batches, and exact regression commands in
-  `design.md` and `tasks.md`
-- **WHEN** local implementation begins on a clean baseline
-- **THEN** the workflow uses the approved OpenSpec artifacts directly as the Plan
-- **AND** does not require a duplicate Superpowers `implementation-plan.md` or
-  standalone local Preflight JSON files
-
-#### Scenario: Cohesive batch uses inline RED-to-GREEN proof without intermediate JSON bloat
-
-- **GIVEN** an approved cohesive implementation batch
-- **WHEN** the executor runs TDD and verification commands
-- **THEN** the executor iterates freely within the approved file scope without
-  writing standalone `red-green.json` or `native-green.json` files
-- **AND** records the failing test name, non-zero exit code, one-line failure
-  summary, and post-fix passing exit code `0` inline in the verification/review
-  evidence
-
-#### Scenario: Localized bugfix uses three-condition Direct Change
-
-- **GIVEN** a localized bugfix restores intended behavior without a pre-existing
-  spec file path
-- **WHEN** it is backed by a failing-then-passing regression test, changes no
-  external API/schema/permission/lifecycle contract, and stays within the
-  localized diff scope
-- **THEN** it proceeds via Direct Change without requiring OpenSpec proposal
-  artifacts
-
-#### Scenario: Lazy status creation and clean verified_revision inputs
-
-- **GIVEN** a local `compact` or `standard` change completes within one session
-- **WHEN** no intentional pause, compaction, or cross-window handoff occurs
-- **THEN** no `docs/agent-collab/<change-id>/status.md` checkpoint is required
-- **AND** when `status.md` is used, `verified_revision.inputs` excludes
-  `CHANGELOG.md`, task ledgers, and Review/Evidence reports so closeout updates
-  do not trigger self-hash invalidation
 
 ### Requirement: Deterministic read-only next-action query
 
@@ -1927,89 +1502,52 @@ the shared premise (`Attack the Premise`) in one sentence before a second code
 repair attempt, and never dismiss a same-scope `FAIL` finding citing an exact
 diff `path:line` and concrete trigger path as "not reproduced locally".
 
-`references/project-learning-closeout.md` SHALL specify that once an item meets
-its mandatory `## Triggers` threshold and passes
-`references/learning-candidate-pipeline.md` scope classification, durable
-promotion SHALL prefer (1) single-source-of-truth or dead-code removal, (2)
-static validators/types naming the canonical replacement, (3) observable behavior
-regression tests, and (4) prose guidance last, while keeping any condensation or
-retirement of governed skill/workflow prose under Major Self-Evolution approval
-and preserving `Non-Negotiables` and validator-locked phrases.
+`references/completion-and-evidence.md#learning-enforcement` SHALL specify that
+once an item meets its mandatory promotion threshold and passes Learning
+Candidate Pipeline scope classification, durable promotion SHALL prefer (1)
+single-source-of-truth or dead-code removal, (2) static validators/types naming
+the canonical replacement, (3) observable behavior regression tests, and (4)
+prose guidance last, while keeping any condensation or retirement of governed
+skill/workflow prose under Major Self-Evolution approval and preserving
+`NON_RETIRABLE_INVARIANTS` and `CCG-*`.
 
 #### Scenario: Consecutive identical failure signatures halt auto-repair loop
 
-- **WHEN** two consecutive `/autoloop` verification runs return `"verdict": "FAIL"` with the identical `failure_signature`
-- **THEN** the agent SHALL stop auto-repairing immediately and report the diagnostic evidence rather than attempting blind code mutations
+- **WHEN** two consecutive `/autoloop` runs fail with the identical `failure_signature`
+- **THEN** the repair loop SHALL stop immediately rather than repeating edits
+- **AND** before any second code repair attempt, the agent SHALL state and check the shared premise (`Attack the Premise`)
 
 #### Scenario: Learning promotion prioritizes mechanical layers without weakening Major prose locks
 
-- **WHEN** a Project Learning Closeout item qualifies under `## Triggers` and `learning-candidate-pipeline.md`
-- **THEN** the closeout workflow SHALL evaluate architectural single-source-of-truth, pointer-bearing static validators, and behavior regression tests before adding prose rules
-- **AND** governed skill/workflow prose SHALL NOT be condensed or removed without Major Self-Evolution approval or in violation of validator-locked phrases
+- **WHEN** a recurring correction meets the mandatory promotion threshold
+- **THEN** durable promotion SHALL prefer single-source-of-truth/dead-code removal, static validators/types, and observable regression tests before adding prose
+- **AND** condensing or retiring governed workflow prose SHALL remain Major Self-Evolution under `NON_RETIRABLE_INVARIANTS` and `CCG-*`
 
 ### Requirement: Provenance-gated rule retirement with repository-anchored exclusions, production validation, and append-only SIM tombstones
 
-`references/self-evolution-rule.md`, `references/skill-iteration-loop.md`,
-`templates/learning-candidate-template.md`, and `scripts/validate_core_gates.py`
-SHALL enforce a provenance-gated contract for retiring governed skill or
-workflow prose rules without introducing a new iteration state file or moving
-retirement memory into everyday hot paths.
+`references/self-evolution-rule.md` and `scripts/validate_core_gates.py` SHALL
+enforce provenance-gated rule retirement anchored to the 12-item
+`NON_RETIRABLE_INVARIANTS` set, retained `NON_RETIRABLE_SLUG_TOKENS`, locked
+v2 `NON_RETIRABLE_SECTIONS`, exact-token positive `INVARIANT_ANCHORS` presence
+checks, and unconditional repository-root `LEGACY_V1_INVENTORY` reverse archive
+provenance checks defined in `skill-workflow-governance-v2`, replacing permanent
+whole-file bans on lengthy workflow prose files (while keeping
+`references/shared-global-governance.md` protected until `S14c`).
 
-Every proposed retirement of governed skill or workflow prose SHALL remain
-classified as **Major Self-Evolution** requiring an approved OpenSpec change
-(`已批准 <change-id>`), independent Implementation Review, four-target portable
-sync verification when applicable, and independent Final Review, and SHALL
-satisfy four mandatory conditions:
-
-1. **Repository-anchored non-retirable exclusion**: `target_surface` SHALL use
-   canonical `<project-relative-path>#<section-slug>` format (rejecting
-   pathless aliases, traversal/absolute paths, or pure line anchors such as
-   `#L171`). Protected governance files (`SKILL.md`,
-   `references/shared-global-governance.md`, `references/completion-contract.md`,
-   `references/step-evidence-gate.md`, `references/handoff-contract.md`,
-   `references/confirmation-lease.md`, `references/agent-capability-routing.md`,
-   `references/openspec-decision-rule.md`), locked governance sections
-   (`references/self-evolution-rule.md#hard-prohibitions`,
-   `references/self-evolution-rule.md#change-levels`,
-   `references/self-evolution-rule.md#provenance-gated-rule-retirement`,
-   `references/skill-iteration-loop.md#authorization`,
-   `references/skill-iteration-loop.md#reading-budget-for-one-round`,
-   `references/project-learning-closeout.md#triggers`,
-   `references/project-learning-closeout.md#enforcement-and-review`), and any
-   slug matching `non-negotiables`, `ccg-`, or `validator-locked` SHALL NEVER
-   be eligible for retirement regardless of model capability gains. Static
-   record validation enforces `target_surface` exclusions, while running
-   `scripts/validate_core_gates.py` remains the final mechanical defense
-   verifying no validator-locked phrase was deleted from any file.
-2. **SIM provenance anchoring**: The retirement record SHALL cite a verifiable
-   `origin_anchor` (BACKLOG SIM entry, Git commit, archived OpenSpec change, or
-   CHANGELOG reference) explaining which prior model/runtime failure mode
-   motivated the rule.
-3. **Structured bidirectional retirement proof (`retirement_basis` and `retirement_evidence`)**:
-   `retirement_evidence` SHALL be a dual-YAML compatible nested mapping:
-   - When `retirement_basis` is `"mechanical-superseded"`: require at least 1
-     entry specifying non-empty relative `validator_or_test` and `negative_case`
-     proving higher-layer deterministic enforcement rejects the original failure
-     mode.
-   - When `retirement_basis` is `"cross-model-internalized"`: require at least 2
-     entries each specifying single-value `runtime`, `model_family`, and
-     `probe_ref` (rejecting multi-value delimiters). Using open-world
-     deterministic normalization (mapping runtime aliases such as `agy` ->
-     `antigravity-cli`, `grok` -> `grok-cli`, and stripping trailing model
-     tier/version suffixes without a closed model allowlist), the evidence set
-     SHALL contain at least 2 distinct normalized runtimes or at least 2
-     distinct normalized model families.
-4. **Append-only SIM tombstone and non-resurrection**: Approved retirements
-   SHALL be recorded in `docs/iteration/BACKLOG.md` using
-   `record_kind: sim-retirement` (unconditionally forbidding `status: promoted`
-   regardless of `decision_owner`), a dual-YAML compatible `attempts` entry
-   whose `observed` begins with `retired`, and an explicit `reopen_condition`.
-   Future optimizers SHALL NOT silently reinstate a retired rule unless fresh
-   failure evidence triggers `reopen_condition`, and retirement records SHALL
-   remain non-gating optimizer memory outside everyday hot paths.
+Retiring governed workflow prose SHALL remain **Major Self-Evolution** requiring
+an approved OpenSpec change, structured provenance (`origin_anchor`), structured
+proof (`mechanical-superseded` with `>= 1` deterministic validator/test entry,
+`cross-model-internalized` with `>= 2` distinct normalized runtimes or model
+families citing exact scenario probe refs that test the retired rule's failure
+mode, OR `non-portable-doc-relocation` strictly restricted to non-manifest
+explanatory/historical docs absent from `cross-cli-portable-manifest.json` with
+valid `destination_path` and `manifest_absent_check`), and an append-only
+`record_kind: sim-retirement` entry in `docs/iteration/BACKLOG.md` (forbidding
+`status: promoted`) with an explicit `reopen_condition`.
 
 `scripts/validate_core_gates.py:main(...)` SHALL execute
-`validate_sim_rule_retirement_guard` on every validated root and, whenever
+`validate_sim_rule_retirement_guard`, `validate_invariant_anchors`, and
+`validate_legacy_archive_provenance` on every validated root and, whenever
 `(root / "docs" / "iteration" / "BACKLOG.md").is_file()`, SHALL scan all fenced
 YAML blocks with `record_kind == "sim-retirement"` or key `retirement_basis`
 through `validate_sim_retirement_record` identically under both `PyYAML` and
@@ -2017,7 +1555,7 @@ the dependency-free `simple_yaml_load` fallback.
 
 #### Scenario: Retiring a real protected file, locked section, or line-number anchor fails closed
 
-- **WHEN** a retirement record sets `target_surface` to `SKILL.md#routing-boundary`, `SKILL.md#L171`, `references/completion-contract.md#evidence`, `references/skill-iteration-loop.md#authorization`, or a slug containing `ccg-` or `non-negotiables`
+- **WHEN** a retirement record sets `target_surface` to a line-number anchor (`SKILL.md#L171`), a pathless/traversal anchor, `references/shared-global-governance.md`, a locked v2 governance section (`references/self-evolution-rule.md#hard-prohibitions`, `#change-levels`, `#iteration-authorization`, `#reading-budget`, `#provenance-gated-rule-retirement`, `#multi-model-joint-forward-evaluation-gate`, `references/completion-and-evidence.md#learning-enforcement`), or any slug matching `NON_RETIRABLE_INVARIANTS` or `NON_RETIRABLE_SLUG_TOKENS`
 - **THEN** `validate_sim_retirement_record` SHALL reject the record fail-closed regardless of `retirement_evidence`
 
 #### Scenario: Same-runtime alias or same-family tier variants cannot satisfy cross-model internalization
@@ -2028,89 +1566,53 @@ the dependency-free `simple_yaml_load` fallback.
 
 #### Scenario: Production validation rejects a malformed or status-promoted retirement tombstone in BACKLOG.md
 
-- **WHEN** `docs/iteration/BACKLOG.md` contains a fenced YAML block with `record_kind: sim-retirement` (or key `retirement_basis`) that sets `status: promoted` (even with `decision_owner: codex`) or lacks `origin_anchor`/`reopen_condition`
+- **WHEN** `docs/iteration/BACKLOG.md` contains a fenced YAML block with `record_kind: sim-retirement` (or key `retirement_basis`) that sets `status: promoted` (even with `decision_owner: codex`), uses `non-portable-doc-relocation` on a manifest-portable file, or lacks `origin_anchor`/`reopen_condition`
 - **THEN** `scripts/validate_core_gates.py:main(...)` SHALL fail closed under both `PyYAML` and `simple_yaml_load`
 - **AND** roots without `docs/iteration/BACKLOG.md` (such as generated plugin or runtime skill directories) SHALL continue to pass `validate_core_gates.py`
 
 #### Scenario: Valid dual-YAML retirement tombstones pass and prevent silent resurrection
 
-- **WHEN** a non-protected rule has a valid `<path>#<section-slug>` `target_surface`, `origin_anchor`, valid `mechanical-superseded` (>=1 entry) or `cross-model-internalized` (>=2 distinct normalized runtime/model-family entries), explicit `reopen_condition`, `record_kind: sim-retirement`, and an `attempts` entry starting with `retired`
+- **WHEN** a non-invariant prose rule or relocated legacy file has a valid `references/<name>#file` or `<path>#<section-slug>` `target_surface`, `origin_anchor`, valid `mechanical-superseded`, `cross-model-internalized`, or `non-portable-doc-relocation` evidence, explicit `reopen_condition`, `record_kind: sim-retirement`, and an `attempts` entry starting with `retired`
 - **THEN** `validate_sim_retirement_record` SHALL accept the record identically under both `PyYAML` and `simple_yaml_load`
 - **AND** a fresh Self-Evolution session reading that tombstone without fresh `reopen_condition` failure evidence SHALL NOT silently reinstate the retired prose rule
 
 ### Requirement: Multi-model joint forward evaluation gate for Major portable behavior changes
 
-`references/self-evolution-rule.md`, `references/skill-iteration-loop.md`, and
-`scripts/validate_core_gates.py` SHALL enforce a proportionate multi-model joint
-forward evaluation gate exclusively for **Major Self-Evolution changes that
-modify portable behavioral prose** (`SKILL.md`, `references/*.md`, or
-`templates/*.md` declared in `references/cross-cli-portable-manifest.json`),
+`references/self-evolution-rule.md` (including its consolidated `#one-round-sequence`
+section) and `scripts/validate_core_gates.py` SHALL enforce a proportionate
+multi-model joint forward evaluation gate exclusively for **Major Self-Evolution
+changes that modify portable behavioral prose** (`SKILL.md`, `references/*.md`,
+or `templates/*.md` declared in `references/cross-cli-portable-manifest.json`),
 without adding a new state file, modifying everyday hot paths, or slowing Patch,
 Minor, or non-behavioral script/test-only edits.
 
 Every qualifying Major portable prose change SHALL record an append-only,
 dual-YAML compatible evaluation block (`record_kind: sim-multi-model-eval`) in
-`docs/iteration/BACKLOG.md` satisfying one of two strict closure modes:
-
-1. **`dual-covered` (default)**: `evaluations` SHALL contain at least 2 entries
-   spanning at least 2 distinct normalized `runtime` values or at least 2
-   distinct normalized `model_family` values (reusing open-world deterministic
-   normalization without a closed model allowlist, honoring `CCG-009` and
-   `SKILL.md` model-independence). Every evaluation SHALL cover the exact full
-   set of declared `scenarios` (no missing, duplicate, or undeclared scenario
-   IDs), cite a clean relative `evidence_ref`, and record `verdict: PASS`
-   (majority voting or averaging over a `FAIL`/`BLOCKED` model is forbidden).
-   Waiver fields SHALL NOT appear in a `dual-covered` record.
-2. **`single-model-waived` (fail-closed unavailability fallback)**: Allowed only
-   when a second runtime or model family is genuinely unavailable and explicitly
-   waived by the user. The record SHALL retain at least 1 full-scenario `PASS`
-   evaluation and MUST include `waiver_owner: user` (rejecting any agent, model,
-   or CLI self-waiver), non-empty `waiver_reason`, clean relative
-   `waiver_record_ref`, and non-empty `followup_recheck_condition`. Final
-   reporting SHALL disclose single-model waiver scope rather than claiming
-   dual-model verification.
-
-In both modes, `record_kind: sim-multi-model-eval` records SHALL unconditionally
-forbid `status: promoted` regardless of `decision_owner`, SHALL enforce
-canonical string keys in `scenarios` and `evaluations` (`^[a-z][a-z0-9_-]*$`
-excluding YAML 1.1 boolean/null literals) for dual-YAML parity, and SHALL
-reject waiver keys in `dual-covered` records by key presence (even when empty
-or `null`).
-
-`scripts/validate_core_gates.py` SHALL also add
-`references/self-evolution-rule.md#multi-model-joint-forward-evaluation-gate`
-to `NON_RETIRABLE_SECTIONS` so S11's `validate_sim_retirement_record`
-statically blocks retiring this locked governance section.
-
-`scripts/validate_core_gates.py:main(...)` SHALL execute
-`validate_multi_model_eval_guard` on owned visible sections of
-`references/self-evolution-rule.md` and `references/skill-iteration-loop.md`,
-and whenever `(root / "docs" / "iteration" / "BACKLOG.md").is_file()`, SHALL
-scan all fenced YAML blocks with `record_kind == "sim-multi-model-eval"` or
-top-level key `coverage_status` through `validate_multi_model_eval_record`
-identically under both `PyYAML` and `simple_yaml_load` fallback.
+`docs/iteration/BACKLOG.md` satisfying `dual-covered` (`>= 2` distinct
+normalized runtimes or model families with full scenario parity across
+`fast-path`, `strict-safety`, and `adversarial` scenarios) or explicit
+user-owned `single-model-waived`.
 
 #### Scenario: Dual-covered evaluation passes across distinct runtimes or open-world model families with full scenario parity
 
-- **WHEN** a `record_kind: sim-multi-model-eval` record sets `coverage_status: dual-covered` with two evaluations covering the exact declared `scenarios` set, both recording `verdict: PASS`, and spanning at least two distinct normalized runtimes or two distinct normalized model families (including open-world families such as `deepseek-v4`)
+- **WHEN** a `sim-multi-model-eval` record uses `coverage_status: dual-covered` with at least 2 distinct normalized runtimes or open-world model families covering identical `fast-path`, `strict-safety`, and `adversarial` scenario sets and all scenarios pass
 - **THEN** `validate_multi_model_eval_record` SHALL accept the record identically under both `PyYAML` and `simple_yaml_load`
 
 #### Scenario: Partial scenario coverage, same-family alias collapse, or one failing model fails closed
 
-- **WHEN** a `dual-covered` record omits a declared scenario in one evaluation, pairs same-runtime alias and same-family tier variants (`agy` + `gemini-4-carbon` vs `antigravity_-cli` + `gemini-4-argon`), or records `verdict: FAIL` or `BLOCKED` on any evaluation alongside another `PASS`
+- **WHEN** a `dual-covered` record omits a scenario on one model, collapses distinct models to the same normalized runtime and model family, or reports any failing scenario
 - **THEN** `validate_multi_model_eval_record` SHALL reject the record fail-closed
 
 #### Scenario: Single-model waiver requires explicit user ownership and cannot be self-approved by an agent
 
-- **WHEN** a `single-model-waived` record sets `waiver_owner` to `codex`, `agy`, or any value other than `user`, omits `waiver_reason` / `waiver_record_ref` / `followup_recheck_condition`, or sets `status: promoted`
+- **WHEN** a `sim-multi-model-eval` record uses `coverage_status: single-model-waived` without explicit user `waiver_owner`, `waiver_reason`, `waiver_record_ref`, and `followup_recheck_condition`
 - **THEN** `validate_multi_model_eval_record` SHALL reject the record fail-closed
-- **AND** a `single-model-waived` record with `waiver_owner: user`, valid relative `waiver_record_ref`, non-empty `waiver_reason` and `followup_recheck_condition`, and full-scenario `PASS` evaluation SHALL pass dual-YAML validation
 
 #### Scenario: Production BACKLOG scanning enforces validity while exempting Patch/Minor and non-eval records
 
-- **WHEN** `docs/iteration/BACKLOG.md` contains a malformed `record_kind: sim-multi-model-eval` block (including uppercase/trailing-space YAML fences or inline comments)
-- **THEN** `scripts/validate_core_gates.py:main(...)` SHALL fail closed with `AssertionError` under both `PyYAML` and `simple_yaml_load`
-- **AND** non-eval `BACKLOG.md` records containing nested `coverage_status` keys and runtime/distribution roots without `docs/iteration/BACKLOG.md` SHALL continue passing `validate_core_gates.py`
+- **WHEN** `scripts/validate_core_gates.py:main(...)` runs on a root with `docs/iteration/BACKLOG.md`
+- **THEN** every `sim-multi-model-eval` YAML block SHALL be validated under both `PyYAML` and `simple_yaml_load`
+- **AND** Patch/Minor and non-eval records SHALL remain unaffected
 
 ### Requirement: Intent provenance split in distilled autoloop requirements
 

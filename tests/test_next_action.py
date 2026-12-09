@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VALIDATOR_PATH = ROOT / "scripts" / "validate_core_gates.py"
 NEXT_ACTION_PATH = ROOT / "scripts" / "next_action.py"
-HANDOFF_REF_PATH = ROOT / "references" / "handoff-contract.md"
+HANDOFF_REF_PATH = ROOT / "docs" / "legacy-v1" / "references" / "handoff-contract.md"
 
 
 def load_module(name: str, path: Path):

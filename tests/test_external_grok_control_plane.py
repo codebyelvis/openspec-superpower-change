@@ -62,7 +62,7 @@ class ExternalGrokControlPlaneTests(unittest.TestCase):
         )
         self.assertFalse(self.local_pin.exists())
         self.handoff = (
-            Path(gates.__file__).resolve().parent.parent / "references" / "handoff-contract.md"
+            Path(gates.__file__).resolve().parent.parent / "docs" / "legacy-v1" / "references" / "handoff-contract.md"
         ).read_text(encoding="utf-8")
         self.patch = mock.patch.object(
             gates, "_external_rebind_pin_path", return_value=self.pin, create=True

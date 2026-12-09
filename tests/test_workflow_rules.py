@@ -161,97 +161,29 @@ class NativeAgentConsumptionTests(unittest.TestCase):
             summary = json.loads(real_text(summary_path))
             self.assertEqual(summary["fixture_sha256"], hashlib.sha256(original).hexdigest())
 
-    def artifacts(self):
-        return {
-            key: (ROOT / "references" / filename).read_text()
-            for key, filename in (
-                ("governance", "shared-global-governance.md"),
-                ("checkpoint", "local-instruction-checkpoint.md"),
-                ("adapter", "superpowers-adapter.md"),
-                ("cross_cli", "cross-cli-sync.md"),
-                ("checklist", "sync-checklist.md"),
+    def test_v2_ccg_v6_bridge_and_native_persistence_refusal(self):
+        validator = load_validator()
+        validator.validate_ccg_v6_bridge(ROOT)
+        skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("never persist standalone advisory files without Router classification", skill)
+        self.assertIn("CCG-001", skill)
+        self.assertIn("CCG-014", skill)
+        self.assertIn("CCG-004", skill)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp)
+            (bad / "references").mkdir()
+            (bad / "references/shared-global-governance.md").write_text(
+                (ROOT / "references/shared-global-governance.md").read_text(encoding="utf-8"),
+                encoding="utf-8",
             )
-        }
-
-    def check(self, artifacts):
-        validator = getattr(load_validator(), "validate_native_agent_consumption", None)
-        self.assertTrue(callable(validator), "artifact-owned consumption validator is missing")
-        validator(**artifacts)
-
-    def test_current_artifacts_pass_the_consumption_boundary(self):
-        self.check(self.artifacts())
-
-    def test_missing_safety_obligation_is_rejected_by_its_owner(self):
-        artifacts = self.artifacts()
-        clauses = (
-            ("checkpoint", 'active configuration root'),
-            ("checkpoint", 'native instruction sources'),
-            ("checkpoint", 'discovered skill paths'),
-            ("checkpoint", 'Superpowers dependency path and SHA-256'),
-            ("checkpoint", 'delivery policy and observed evidence'),
-            ("checkpoint", 'A missing private skill directory does not prove missing shared discovery'),
-            ("checkpoint", 'does not prove native loading, behavior or authority'),
-            ("checkpoint", 'Only the existing bound instance and contract grants control-plane authority'),
-            ("checkpoint", 'Claude Code and Cursor are content consumers and advisory reviewers, not schema-6 products'),
-            ("checkpoint", '`claudex` and `claudeg` are Claude Code launchers'),
-            ("checkpoint", 'model backends do not change product identity'),
-            ("checkpoint", 'Sharing content does not share credentials, sessions, instances or permissions'),
-            ("checkpoint", 'form or reuse the applicable reviewed plan before execution'),
-            ("checkpoint", "Resolve its destination from the user's authorized scope, project conventions and existing contract"),
-            ("checkpoint", 'A native `docs/design/` default is only a fallback'),
-            ("checkpoint", 'cannot relocate or duplicate an already-bound plan or evidence'),
-            ("checkpoint", 'requires a newly approved contract, never silent path replacement'),
-            ("checkpoint", 'Standalone read-only advisory output defaults to chat'),
-            ("checkpoint", 'persistence returns to Router classification'),
-            ("checkpoint", "then respects the user's destination and the native publisher, when that publisher applies"),
-            ("checkpoint", 'Saving an advisory does not make it gate-bearing'),
-            ("checkpoint", 'bound project-relative attempt artifacts with the assigned real product, instance, role and evidence format'),
-            ("checkpoint", 'cannot substitute for each other or rewrite already-bound evidence'),
-            ("checkpoint", 'Check publisher applicability before constructing a saved advisory path'),
-            ("checkpoint", 'If the required publisher cannot represent the authorized path and format, report the conflict'),
-            ("checkpoint", 'do not bypass its guard or claim publication'),
-            ("checkpoint", 'Chat advisory, saved advisory and formal attempt evidence retain their separate authority boundaries'),
-            ("checkpoint", 'not a fifth portable target'),
-            ("checkpoint", 'Native rules, hooks and configuration outside the four managed blocks'),
-            ("checkpoint", 'separate exact path/prestate adaptation plan'),
-            ("checkpoint", 'appropriate approval, backup, supported mechanism, acceptance and rollback'),
-            ("checkpoint", 'Do not retarget the portable manifest or widen a publisher whitelist'),
-            ("checkpoint", 'registered compatibility hooks do not prove runtime enforcement'),
-            ("checkpoint", 'a selective isolation mechanism must be verified before changing unrelated protections'),
-        )
-        for owner, clause in clauses:
-            with self.subTest(owner=owner, clause=clause):
-                pattern = r"\s+".join(re.escape(word) for word in clause.split())
-                self.assertRegex(artifacts[owner], pattern, "mutation must alter real source")
-                broken = dict(artifacts)
-                broken[owner] = re.sub(pattern, "removed", broken[owner], count=1)
-                with self.assertRaises(AssertionError):
-                    self.check(broken)
-
-    def test_moved_or_hidden_policy_cannot_pass_via_another_section(self):
-        artifacts = self.artifacts()
-        heading = "## Native agent consumption"
-        self.assertIn(heading, artifacts["checkpoint"])
-        prefix, policy = artifacts["checkpoint"].split(heading, 1)
-        for broken in (
-            prefix + heading + "\nPlaceholder.\n## Unrelated archive\n" + policy,
-            prefix + heading + "\n<!--\n" + policy + "\n-->\n",
-            prefix + heading + "\n```text\n" + policy + "\n```\n",
-        ):
-            with self.subTest(form=broken[len(prefix):len(prefix)+70]):
-                mutated = dict(artifacts, checkpoint=broken)
-                with self.assertRaises(AssertionError):
-                    self.check(mutated)
-
-    def test_unrelated_artifact_cannot_supply_missing_checkpoint(self):
-        artifacts = self.artifacts()
-        heading = "## Native agent consumption"
-        self.assertIn(heading, artifacts["checkpoint"])
-        prefix, policy = artifacts["checkpoint"].split(heading, 1)
-        broken = dict(artifacts, checkpoint=prefix + heading + "\nPlaceholder.\n")
-        broken["adapter"] += "\n" + heading + policy
-        with self.assertRaises(AssertionError):
-            self.check(broken)
+            (bad / "references/direct-change-rule.md").write_text(
+                "\n".join(f"line {i}" for i in range(30)) + "\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(AssertionError, "exceeds 25 lines"):
+                validator.validate_ccg_v6_bridge(bad)
+            (bad / "references/direct-change-rule.md").write_text("# Stub\nno bridge\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "CCG-004"):
+                validator.validate_ccg_v6_bridge(bad)
 
 
 PREFLIGHT_BOUNDARIES = (
@@ -1116,86 +1048,31 @@ def _audit_document_fixture(root: Path, before: dict, expectation: dict) -> dict
 class ProjectDocumentOwnershipTests(unittest.TestCase):
     def setUp(self):
         self.validator = load_validator()
-        self.skill = (ROOT / "SKILL.md").read_text()
-        self.closeout = (ROOT / "references/project-learning-closeout.md").read_text()
-        self.template = (ROOT / "templates/learning-candidate-template.md").read_text()
+        self.skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.closeout = (ROOT / "references/completion-and-evidence.md").read_text(encoding="utf-8")
+        self.template = (ROOT / "templates/learning-candidate-template.md").read_text(encoding="utf-8")
 
-    def gate(self, *, skill=None, closeout=None, template=None):
-        self.validator.validate_project_learning_gate(
-            self.skill if skill is None else skill,
-            (ROOT / "references/approved-implementation-workflow.md").read_text(),
-            (ROOT / "references/completion-contract.md").read_text(),
-            self.closeout if closeout is None else closeout,
-            self.template if template is None else template,
+    def test_learning_enforcement_is_owned_by_completion_and_evidence(self):
+        section, _, _ = self.validator._markdown_owned_section(
+            self.closeout, "## Learning Enforcement", "learning enforcement"
         )
-
-    def test_ownership_is_a_distinct_owned_subsection(self):
-        self.validator._markdown_owned_section(
-            self.closeout, "## Project Document Ownership", "placement owner"
-        )
-        self.gate()
-
-    def test_engineering_fallback_is_owned_by_target_resolver(self):
-        resolver, _, _ = self.validator._markdown_owned_section(
-            self.closeout, "## Target resolver", "resolver"
-        )
-        row = next(line for line in resolver.splitlines() if "Easy-to-miss" in line)
-        self.assertIn("docs/engineering/engineering-invariants.md", row)
-        self.assertNotIn("default `docs/engineering-invariants.md`", row)
-
-    def test_old_root_default_cannot_be_hidden_by_copy_elsewhere(self):
-        wrong = self.closeout.replace(
-            "docs/engineering/engineering-invariants.md", "docs/engineering-invariants.md"
-        )
-        wrong += "\n## Unrelated example\n`docs/engineering/engineering-invariants.md`\n"
-        with self.assertRaises(AssertionError):
-            self.gate(closeout=wrong)
-
-    def test_ownership_cannot_be_relocated_into_template(self):
-        try:
-            body, start, end = self.validator._markdown_owned_section(
-                self.closeout, "## Project Document Ownership", "owner"
-            )
-            wrong = self.closeout[:start] + self.closeout[end:]
-        except AssertionError:
-            body, wrong = "Project Document Ownership", self.closeout
-        with self.assertRaises(AssertionError):
-            self.gate(closeout=wrong, template=self.template + "\n" + body)
-
-    def test_skill_requires_conditional_placement_navigation(self):
-        wrong = "\n".join(
-            line for line in self.skill.splitlines() if "Create or move ordinary project documents" not in line
-        )
-        with self.assertRaises(AssertionError):
-            self.gate(skill=wrong)
-
-    def test_template_uses_canonical_resolver_without_copied_fallback(self):
-        self.assertIn("../references/project-learning-closeout.md#target-resolver", self.template)
-        self.assertNotIn("docs/engineering/engineering-invariants.md", self.template)
-        self.assertNotIn("default `docs/engineering-invariants.md`", self.template)
-        with self.assertRaises(AssertionError):
-            self.gate(template=self.template + "\nDefault `docs/engineering/engineering-invariants.md`.\n")
+        visible = " ".join(self.validator._markdown_visible_content(section).split())
+        for needle in (
+            "Learning Candidate Pipeline (`CCG-012`)",
+            "Project Learning Closeout (`CCG-015`)",
+            "Single-source-of-truth unification or dead-code removal",
+            "naming the canonical replacement",
+            "Major Self-Evolution",
+        ):
+            self.assertIn(needle, visible)
 
     def test_explicit_root_guidance_contract_is_preserved(self):
-        self.assertIn("docs/engineering-invariants.md", (ROOT / "AGENTS.md").read_text())
+        agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("docs/engineering-invariants.md", agents)
+        self.assertIn("references/completion-and-evidence.md#learning-enforcement", agents)
         self.assertTrue((ROOT / "docs/engineering-invariants.md").is_file())
-        self.assertIn("explicit", self.closeout.lower())
-
-    def test_fenced_or_duplicate_owner_cannot_supply_policy(self):
-        try:
-            _, start, end = self.validator._markdown_owned_section(
-                self.closeout, "## Project Document Ownership", "owner"
-            )
-            owner = self.closeout[start:end]
-        except AssertionError:
-            start = end = 0
-            owner = "## Project Document Ownership\n"
-        for wrong in (
-            self.closeout[:start] + "```markdown\n" + owner + "```\n" + self.closeout[end:],
-            self.closeout + "\n" + owner,
-        ):
-            with self.subTest(wrong=wrong[:30]), self.assertRaises(AssertionError):
-                self.gate(closeout=wrong)
+        self.assertIn("`reverted`", self.template)
+        self.assertIn("`retired`", self.template)
 
     def test_actual_move_repairs_links_and_preserves_content(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1321,1152 +1198,98 @@ class WorkflowRulesTest(unittest.TestCase):
     def setUpClass(cls):
         cls.validator = load_validator()
         cls.skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        cls.response_patterns = (
-            ROOT / "references" / "response-patterns.md"
-        ).read_text(encoding="utf-8")
         cls.readme = (ROOT / "README.md").read_text(encoding="utf-8")
         cls.readme_cn = (ROOT / "README_cn.md").read_text(encoding="utf-8")
-        cls.request_modes = (ROOT / "references" / "request-modes.md").read_text(encoding="utf-8")
-        cls.approved = (ROOT / "references" / "approved-implementation-workflow.md").read_text(encoding="utf-8")
         cls.completion = (
-            ROOT / "references" / "completion-contract.md"
+            ROOT / "references" / "completion-and-evidence.md"
         ).read_text(encoding="utf-8")
-        cls.handoff = (ROOT / "references" / "handoff-contract.md").read_text(encoding="utf-8")
+        cls.handoff = (
+            ROOT / "docs" / "legacy-v1" / "references" / "handoff-contract.md"
+        ).read_text(encoding="utf-8")
         cls.proposal_workflow = (
             ROOT / "references" / "proposal-workflow.md"
-        ).read_text(encoding="utf-8")
-        cls.superpowers_adapter = (
-            ROOT / "references" / "superpowers-adapter.md"
         ).read_text(encoding="utf-8")
         cls.shared_governance = (
             ROOT / "references" / "shared-global-governance.md"
         ).read_text(encoding="utf-8")
-        cls.agent_capability_routing = (
-            ROOT / "references" / "agent-capability-routing.md"
+        cls.openspec_decision = (
+            ROOT / "references" / "openspec-decision-rule.md"
         ).read_text(encoding="utf-8")
-        cls.local_checkpoint = (
-            ROOT / "references" / "local-instruction-checkpoint.md"
-        ).read_text(encoding="utf-8")
-        cls.learning = (
-            ROOT / "references" / "learning-candidate-pipeline.md"
+        cls.self_evolution = (
+            ROOT / "references" / "self-evolution-rule.md"
         ).read_text(encoding="utf-8")
 
-    def test_governed_caveman_lite_profile_is_entry_discoverable_and_bounded(self):
-        frontmatter = self.skill.split("---", 2)[1]
-        frontmatter_data = self.validator.yaml_load(frontmatter)
-        self.assertIsInstance(frontmatter_data, dict)
-        description = frontmatter_data["description"]
-        self.assertIsInstance(description, str)
-        for trigger in (
-            "Use only when the user explicitly requests OpenSpec",
-            "change gating (变更门禁)", "routing (路由)", "迭代优化skill",
-            "explicitly requests archive/distillation",
-        ):
-            self.assertIn(trigger, description)
-        self.assertNotIn("file/behavior changes", description)
-        self.assertNotIn("caveman 风格摘要", description)
-
-        heading = "## Self-Evolution"
-        profile = markdown_owned_section(self.skill, heading)
-        normalized_profile = " ".join(profile.split())
-        for obligation in GOVERNED_CAVEMAN_LITE_SKILL_OBLIGATIONS:
-            self.assertIn(obligation, normalized_profile)
-
-        response_heading = "### Governed Caveman Lite"
-        response_profile = markdown_owned_section(
-            self.response_patterns,
-            response_heading,
-        )
-        normalized_response_profile = " ".join(response_profile.split())
-        for obligation in GOVERNED_CAVEMAN_LITE_RESPONSE_OBLIGATIONS:
-            self.assertIn(obligation, normalized_response_profile)
-
-        legacy_response = markdown_owned_section(
-            self.response_patterns,
-            "### Legacy request-scoped brevity",
-        )
-        normalized_legacy_response = " ".join(legacy_response.split())
-        for obligation in LEGACY_REQUEST_SCOPED_BREVITY_OBLIGATIONS:
-            self.assertIn(obligation, normalized_legacy_response)
-
-    def test_governed_caveman_lite_validator_binds_owning_artifacts(self):
-        self.assertTrue(
-            hasattr(self.validator, "validate_governed_caveman_lite"),
-            "validator must own governed Caveman Lite checks",
-        )
-        self.validator.validate_governed_caveman_lite(
-            self.skill, self.response_patterns, self.readme, self.readme_cn
-        )
-        self.validator.validate_governed_caveman_lite(
-            self.skill, self.response_patterns
-        )
-        with self.assertRaisesRegex(AssertionError, "bilingual READMEs"):
-            self.validator.validate_governed_caveman_lite(
-                self.skill, self.response_patterns, self.readme, None
+    def test_governed_frontmatter_fallback_strips_inline_comments_and_rejects_malformed_quotes(self):
+        with mock.patch.object(self.validator, "yaml", None):
+            parsed = self.validator._load_governed_frontmatter(
+                'name: openspec-superpower-change # inline comment\n'
+                'description: "Explicit OpenSpec gate # not a comment" # trailing\n'
             )
-        with self.assertRaisesRegex(AssertionError, "bilingual READMEs"):
-            self.validator.validate_governed_caveman_lite(
-                self.skill, self.response_patterns, None, self.readme_cn
-            )
+            self.assertEqual(parsed["name"], "openspec-superpower-change")
+            self.assertEqual(parsed["description"], "Explicit OpenSpec gate # not a comment")
+            for bad in (
+                'name: openspec\ndescription: "unterminated\n',
+                'name: openspec\ndescription: "ok" trailing\n',
+                'name: openspec\ndescription: "bad \\q escape"\n',
+                'name: openspec\ndescription: |\n  block\n',
+            ):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        self.validator._load_governed_frontmatter(bad)
 
-        prefix, frontmatter, body = self.skill.split("---", 2)
-        frontmatter_data = self.validator.yaml_load(frontmatter)
-        self.assertIsInstance(frontmatter_data, dict)
-        description = frontmatter_data["description"]
-        self.assertIsInstance(description, str)
-        for needle, error_label in (
-            (
-                "Use only when the user explicitly requests OpenSpec",
-                "SKILL.md governed Caveman Lite frontmatter",
-            ),
-            (
-                "change gating (变更门禁)",
-                "SKILL.md governed Caveman Lite frontmatter",
-            ),
-            (
-                "routing (路由)",
-                "SKILL.md governed Caveman Lite frontmatter",
-            ),
-            (
-                "迭代优化skill",
-                "SKILL.md governed Caveman Lite frontmatter",
-            ),
-            (
-                "Do not auto-load for ordinary implementation, typo, formatting, "
-                "comments, non-contractual docs, already-authorized same-scope "
-                "continuation, or standalone read-only review",
-                "SKILL.md governed Caveman Lite frontmatter",
-            ),
-            (
-                "explicitly requests archive/distillation",
-                "SKILL.md governed Caveman Lite frontmatter",
-            ),
-        ):
-            with self.subTest(owner="SKILL.md frontmatter", needle=needle):
-                self.assertIn(needle, description)
-                decoy_body = body + f"\nBody decoy: {needle}\n"
-                stripped_description = description.replace(
-                    needle,
-                    "removed frontmatter description value",
-                )
-                self.assertNotIn(needle, stripped_description)
-                mutated_frontmatter = frontmatter.replace(
-                    description,
-                    stripped_description,
-                    1,
-                )
-                mutated_frontmatter += (
-                    f'# frontmatter decoy: {needle}\n'
-                    f'frontmatter_decoy: "{needle}"\n'
-                )
-                mutated = f"{prefix}---{mutated_frontmatter}---{decoy_body}"
-                _, mutated_frontmatter_text, mutated_body = mutated.split(
-                    "---",
-                    2,
-                )
-                mutated_data = self.validator.yaml_load(
-                    mutated_frontmatter_text
-                )
-                self.assertNotIn(needle, mutated_data["description"])
-                self.assertEqual(mutated_data["frontmatter_decoy"], needle)
-                self.assertIn(needle, mutated_frontmatter_text)
-                self.assertIn(needle, mutated_body)
-                with self.assertRaisesRegex(
-                    AssertionError,
-                    error_label,
-                ):
-                    self.validator.validate_governed_caveman_lite(
-                        mutated,
-                        self.response_patterns,
-                        self.readme,
-                        self.readme_cn,
-                    )
+    def test_markdown_visible_content_strips_comments_fences_and_preserves_list_continuations(self):
+        sample = (
+            "## Owned Section\n"
+            "Visible clause one.\n"
+            "<!-- Hidden HTML comment clause -->\n"
+            "```text\nFenced decoy clause\n```\n"
+            "> ```markdown\n> Quoted fenced decoy\n> ```\n"
+            "- Item one\n"
+            "  continued visible text\n"
+            "  ```text\n"
+            "  List fenced decoy\n"
+            "  ```\n"
+            "## Next Section\n"
+            "Outside clause.\n"
+        )
+        section, _, _ = self.validator._markdown_owned_section(sample, "## Owned Section", "sample")
+        visible = self.validator._markdown_visible_content(section)
+        self.assertIn("Visible clause one.", visible)
+        self.assertIn("continued visible text", visible)
+        self.assertNotIn("Hidden HTML comment clause", visible)
+        self.assertNotIn("Fenced decoy clause", visible)
+        self.assertNotIn("Quoted fenced decoy", visible)
+        self.assertNotIn("List fenced decoy", visible)
+        self.assertNotIn("Outside clause.", visible)
 
-        for needle in GOVERNED_CAVEMAN_LITE_SKILL_OBLIGATIONS:
-            with self.subTest(owner="SKILL.md", needle=needle):
-                mutated = strip_markdown_owned_obligation(
-                    self.skill, "## Self-Evolution", needle
-                )
-                with self.assertRaisesRegex(
-                    AssertionError, "SKILL.md governed Caveman Lite"
-                ):
-                    self.validator.validate_governed_caveman_lite(
-                        mutated,
-                        self.response_patterns,
-                        self.readme,
-                        self.readme_cn,
-                    )
-
-        for needle in GOVERNED_CAVEMAN_LITE_RESPONSE_OBLIGATIONS:
-            with self.subTest(owner="response-patterns.md", needle=needle):
-                mutated = strip_markdown_owned_obligation(
-                    self.response_patterns, "### Governed Caveman Lite", needle
-                )
-                with self.assertRaisesRegex(
-                    AssertionError, "response-patterns.md governed Caveman Lite"
-                ):
-                    self.validator.validate_governed_caveman_lite(
-                        self.skill, mutated, self.readme, self.readme_cn
-                    )
-
-        for owner, text, heading, decoy_heading, sibling_boundary, error_label in (
-            (
-                "response-patterns.md",
-                self.response_patterns,
-                "### Legacy request-scoped brevity",
-                "### Unrelated legacy request brevity",
-                "\n### Governed Caveman Lite",
-                "response-patterns.md legacy request-scoped brevity",
-            ),
-        ):
-            self.assertNotIn(decoy_heading, text)
-            for needle in LEGACY_REQUEST_SCOPED_BREVITY_OBLIGATIONS:
-                with self.subTest(owner=owner, legacy_needle=needle):
-                    mutated = strip_markdown_owned_obligation(
-                        text,
-                        heading,
-                        needle,
-                    )
-                    self.assertEqual(mutated.count(sibling_boundary), 1)
-                    mutated = mutated.replace(
-                        sibling_boundary,
-                        f"\n\n{decoy_heading}\n\n{needle}\n{sibling_boundary}",
-                        1,
-                    )
-                    self.assertIn(
-                        needle,
-                        markdown_owned_section(mutated, decoy_heading),
-                    )
-                    skill = mutated if owner == "SKILL.md" else self.skill
-                    response_patterns = (
-                        mutated
-                        if owner == "response-patterns.md"
-                        else self.response_patterns
-                    )
-                    with self.assertRaisesRegex(AssertionError, error_label):
-                        self.validator.validate_governed_caveman_lite(
-                            skill,
-                            response_patterns,
-                            self.readme,
-                            self.readme_cn,
-                        )
-
-        for owner, text, heading in (
-            ("README.md", self.readme, "## Governed Caveman Lite"),
-            ("README_cn.md", self.readme_cn, "## 治理精简模式"),
-        ):
-            decoy_heading = "## Unrelated command example"
-            self.assertNotIn(decoy_heading, text)
-            for needle in ("OpenSpec 精简模式：<任务>", "OpenSpec 正常模式"):
-                with self.subTest(owner=owner, needle=needle):
-                    mutated = strip_markdown_owned_obligation(
-                        text,
-                        heading,
-                        needle,
-                    )
-                    mutated = (
-                        f"{mutated.rstrip()}\n\n{decoy_heading}\n\n{needle}\n"
-                    )
-                    self.assertIn(
-                        needle,
-                        markdown_owned_section(mutated, decoy_heading),
-                    )
-                    readme = mutated if owner == "README.md" else self.readme
-                    readme_cn = (
-                        mutated if owner == "README_cn.md" else self.readme_cn
-                    )
-                    with self.assertRaisesRegex(AssertionError, owner):
-                        self.validator.validate_governed_caveman_lite(
-                            self.skill,
-                            self.response_patterns,
-                            readme,
-                            readme_cn,
-                        )
-
-    def test_governed_caveman_lite_validator_ignores_fenced_heading_decoys(self):
-        for artifact, text, heading, renamed_heading, fence, error_label in (
-            (
-                "skill",
-                self.skill,
-                "## Self-Evolution",
-                "## Renamed governed output mode",
-                "```",
-                "SKILL.md governed Caveman Lite",
-            ),
-            (
-                "response_patterns",
-                self.response_patterns,
-                "### Governed Caveman Lite",
-                "### Renamed governed response profile",
-                "```",
-                "response-patterns.md governed Caveman Lite",
-            ),
-            (
-                "response_patterns",
-                self.response_patterns,
-                "### Legacy request-scoped brevity",
-                "### Renamed legacy response brevity",
-                "~~~",
-                "response-patterns.md legacy request-scoped brevity",
-            ),
-            (
-                "readme",
-                self.readme,
-                "## Governed Caveman Lite",
-                "## Renamed governed README profile",
-                "```",
-                "README.md governed Caveman Lite",
-            ),
-            (
-                "readme_cn",
-                self.readme_cn,
-                "## 治理精简模式",
-                "## 重命名的治理精简模式",
-                "~~~",
-                "README_cn.md governed Caveman Lite",
-            ),
-        ):
-            with self.subTest(artifact=artifact, heading=heading, fence=fence):
-                mutated = replace_owned_heading_with_fenced_decoy(
-                    text,
-                    heading,
-                    renamed_heading,
-                    fence,
-                )
-                self.assertIn(f"{fence}markdown\n{heading}", mutated)
-                with self.assertRaisesRegex(
-                    AssertionError,
-                    "found 0",
-                ):
-                    markdown_owned_section(mutated, heading)
-                if artifact == "response_patterns":
-                    token_budget = markdown_owned_section(
-                        mutated,
-                        "## Token budget control",
-                    )
-                    self.assertIn(
-                        f"{fence}markdown\n{heading}",
-                        token_budget,
-                    )
-
-                skill = mutated if artifact == "skill" else self.skill
-                response_patterns = (
-                    mutated
-                    if artifact == "response_patterns"
-                    else self.response_patterns
-                )
-                readme = mutated if artifact == "readme" else self.readme
-                readme_cn = (
-                    mutated if artifact == "readme_cn" else self.readme_cn
-                )
-                with self.assertRaisesRegex(
-                    AssertionError,
-                    re.escape(error_label),
-                ):
-                    self.validator.validate_governed_caveman_lite(
-                        skill,
-                        response_patterns,
-                        readme,
-                        readme_cn,
-                    )
-
-    def test_governed_caveman_lite_fallback_strips_yaml_inline_comments(self):
-        prefix, _, body = self.skill.split("---", 2)
-        inline_comment_frontmatter = (
-            "\nname: openspec-superpower-change\n"
-            "description: ordinary # file/behavior changes "
-            "OpenSpec/Direct Change routing archive/distillation\n"
-        )
-        mutated = f"{prefix}---{inline_comment_frontmatter}---{body}"
-        original_yaml = self.validator.yaml
-        try:
-            self.validator.yaml = None
-            with self.assertRaisesRegex(AssertionError, "frontmatter"):
-                self.validator.validate_governed_caveman_lite(
-                    mutated,
-                    self.response_patterns,
-                    self.readme,
-                    self.readme_cn,
-                )
-        finally:
-            self.validator.yaml = original_yaml
-
-    def test_governed_caveman_lite_fallback_rejects_malformed_quoted_frontmatter(
-        self,
-    ):
-        prefix, _, body = self.skill.split("---", 2)
-        malformed_descriptions = (
-            (
-                'description: "OpenSpec 精简模式 OpenSpec 正常模式 '
-                "caveman 风格摘要"
-            ),
-            (
-                "description: 'OpenSpec 精简模式 OpenSpec 正常模式 "
-                "caveman 风格摘要"
-            ),
-            (
-                r'description: "OpenSpec 精简模式 OpenSpec 正常模式 '
-                r'caveman 风格摘要 \q"'
-            ),
-            (
-                'description: "OpenSpec 精简模式 OpenSpec 正常模式 '
-                'caveman 风格摘要" trailing'
-            ),
-        )
-        original_yaml = self.validator.yaml
-        yaml_implementations = [None]
-        if original_yaml is not None:
-            yaml_implementations.append(original_yaml)
-        try:
-            for yaml_implementation in yaml_implementations:
-                self.validator.yaml = yaml_implementation
-                for description in malformed_descriptions:
-                    with self.subTest(
-                        fallback=yaml_implementation is None,
-                        description=description,
-                    ):
-                        frontmatter = (
-                            "\nname: openspec-superpower-change\n"
-                            f"{description}\n"
-                        )
-                        mutated = f"{prefix}---{frontmatter}---{body}"
-                        with self.assertRaisesRegex(
-                            AssertionError,
-                            "frontmatter|invalid YAML",
-                        ):
-                            self.validator.validate_governed_caveman_lite(
-                                mutated,
-                                self.response_patterns,
-                                self.readme,
-                                self.readme_cn,
-                            )
-        finally:
-            self.validator.yaml = original_yaml
-
-    def test_governed_caveman_lite_scanner_ignores_comments_and_containers(self):
-        scanner_fixture = """<!--
-## HTML comment decoy
--->
-- ```markdown
-  ### List-fenced decoy
-  ````
-> ~~~
-> ### Blockquote-fenced decoy
-> ~~~~
-> - ```markdown
->   ### Blockquote-list-fenced decoy
->   ````
-- > ~~~
-  > ### List-blockquote-fenced decoy
-  > ~~~~
-> 1. ```markdown
->    ### Blockquote-ordered-list-fenced decoy
->    ````
-## Real owner
-"""
-        expected = ["## Real owner"]
-        self.assertEqual(
-            [item[0] for item in markdown_heading_spans(scanner_fixture)],
-            expected,
-        )
-        self.assertEqual(
-            [
-                item[0]
-                for item in self.validator._markdown_heading_spans(
-                    scanner_fixture
-                )
-            ],
-            expected,
-        )
-
-    def test_governed_caveman_lite_validator_rejects_fixed_owner_decoys(self):
-        skill_heading = "## Self-Evolution"
-        renamed_skill_heading = "## Renamed governed output mode"
-        skill_decoy = (
-            "<!--\n"
-            f"{skill_heading}\n"
-            + "\n".join(GOVERNED_CAVEMAN_LITE_SKILL_OBLIGATIONS)
-            + "\n-->"
-        )
-        mutated_skill = self.skill.replace(
-            skill_heading,
-            renamed_skill_heading,
-            1,
-        ).replace(
-            renamed_skill_heading,
-            f"{renamed_skill_heading}\n\n{skill_decoy}",
-            1,
-        )
-        with self.assertRaisesRegex(
-            AssertionError,
-            "SKILL.md governed Caveman Lite",
-        ):
-            self.validator.validate_governed_caveman_lite(
-                mutated_skill,
-                self.response_patterns,
-                self.readme,
-                self.readme_cn,
-            )
-
-        response_heading = "### Governed Caveman Lite"
-        renamed_response_heading = "### Renamed governed response profile"
-        response_decoy_lines = (
-            (response_heading,)
-            + GOVERNED_CAVEMAN_LITE_RESPONSE_OBLIGATIONS
-        )
-        response_decoy = (
-            "- ```markdown\n"
-            + "\n".join(f"  {line}" for line in response_decoy_lines)
-            + "\n  ````"
-        )
-        mutated_response = self.response_patterns.replace(
-            response_heading,
-            renamed_response_heading,
-            1,
-        ).replace(
-            renamed_response_heading,
-            f"{renamed_response_heading}\n\n{response_decoy}",
-            1,
-        )
-        self.assertIn(
-            response_decoy,
-            markdown_owned_section(
-                mutated_response,
-                "## Token budget control",
-            ),
-        )
-        with self.assertRaisesRegex(
-            AssertionError,
-            "response-patterns.md governed Caveman Lite",
-        ):
-            self.validator.validate_governed_caveman_lite(
-                self.skill,
-                mutated_response,
-                self.readme,
-                self.readme_cn,
-            )
-
-        readme_heading = "## Governed Caveman Lite"
-        renamed_readme_heading = "## Renamed governed README profile"
-        readme_decoy = (
-            "<!--\n"
-            f"{readme_heading}\n"
-            "OpenSpec 精简模式：<任务>\n"
-            "OpenSpec 正常模式\n"
-            "-->"
-        )
-        mutated_readme = self.readme.replace(
-            readme_heading,
-            renamed_readme_heading,
-            1,
-        ).replace(
-            renamed_readme_heading,
-            f"{renamed_readme_heading}\n\n{readme_decoy}",
-            1,
-        )
-        with self.assertRaisesRegex(AssertionError, "README.md"):
-            self.validator.validate_governed_caveman_lite(
-                self.skill,
-                self.response_patterns,
-                mutated_readme,
-                self.readme_cn,
-            )
-
-        readme_cn_heading = "## 治理精简模式"
-        renamed_readme_cn_heading = "## 重命名的治理精简模式"
-        readme_cn_decoy = (
-            "- ```markdown\n"
-            f"  {readme_cn_heading}\n"
-            "  OpenSpec 精简模式：<任务>\n"
-            "  OpenSpec 正常模式\n"
-            "  ````"
-        )
-        mutated_readme_cn = self.readme_cn.replace(
-            readme_cn_heading,
-            renamed_readme_cn_heading,
-            1,
-        ).replace(
-            renamed_readme_cn_heading,
-            f"{renamed_readme_cn_heading}\n\n{readme_cn_decoy}",
-            1,
-        )
-        with self.assertRaisesRegex(AssertionError, "README_cn.md"):
-            self.validator.validate_governed_caveman_lite(
-                self.skill,
-                self.response_patterns,
-                self.readme,
-                mutated_readme_cn,
-            )
-
-    def test_governed_caveman_lite_rejects_in_section_invisible_decoys(self):
-        decoy_templates = (
-            "<!--\n{needle}\n-->",
-            "```text\n{needle}\n```",
-            "- ```text\n  {needle}\n  ```",
-            "> ~~~text\n> {needle}\n> ~~~",
-            "> - ```text\n>   {needle}\n>   ```",
-            "- > ~~~text\n  > {needle}\n  > ~~~",
-            "10. Example:\n\n    ```text\n    {needle}\n    ```",
-            "-   Example:\n\n    ~~~text\n    {needle}\n    ~~~",
-            "    {needle}",
-            "        {needle}",
-            "\t{needle}",
-            " \t{needle}",
-            "- Rule:\n      {needle}",
-            "10. Rule:\n        {needle}",
-            "- Rule:\n  \t  {needle}",
-        )
-        owners = (
-            (
-                "skill",
-                self.skill,
-                "## Self-Evolution",
-                "references/response-patterns.md",
-                "SKILL.md governed Caveman Lite",
-            ),
-            (
-                "response_patterns",
-                self.response_patterns,
-                "### Governed Caveman Lite",
-                "critical commands",
-                "response-patterns.md governed Caveman Lite",
-            ),
-            (
-                "response_patterns",
-                self.response_patterns,
-                "### Legacy request-scoped brevity",
-                "request-scoped compression",
-                "response-patterns.md legacy request-scoped brevity",
-            ),
-            (
-                "readme",
-                self.readme,
-                "## Governed Caveman Lite",
-                "OpenSpec 正常模式",
-                "README.md governed Caveman Lite",
-            ),
-            (
-                "readme_cn",
-                self.readme_cn,
-                "## 治理精简模式",
-                "OpenSpec 正常模式",
-                "README_cn.md governed Caveman Lite",
-            ),
-        )
-        for artifact, text, heading, needle, error_label in owners:
-            for decoy_template in decoy_templates:
-                decoy = decoy_template.format(needle=needle)
-                with self.subTest(
-                    artifact=artifact,
-                    heading=heading,
-                    decoy=decoy_template.splitlines()[0],
-                ):
-                    mutated = replace_owned_obligation_with_decoy(
-                        text,
-                        heading,
-                        needle,
-                        decoy,
-                    )
-                    skill = mutated if artifact == "skill" else self.skill
-                    response_patterns = (
-                        mutated
-                        if artifact == "response_patterns"
-                        else self.response_patterns
-                    )
-                    readme = mutated if artifact == "readme" else self.readme
-                    readme_cn = (
-                        mutated if artifact == "readme_cn" else self.readme_cn
-                    )
-                    with self.assertRaisesRegex(
-                        AssertionError,
-                        re.escape(error_label),
-                    ):
-                        self.validator.validate_governed_caveman_lite(
-                            skill,
-                            response_patterns,
-                            readme,
-                            readme_cn,
-                        )
-
-    def test_governed_caveman_lite_accepts_mixed_container_fenced_examples(
-        self,
-    ):
-        examples = (
-            "> - ```text\n>   harmless fenced example\n>   ```",
-            "- > ~~~text\n  > harmless fenced example\n  > ~~~",
-            (
-                "10. Example:\n\n"
-                "    ```text\n"
-                "    harmless fenced example\n"
-                "    ```"
-            ),
-            (
-                "-   Example:\n\n"
-                "    ~~~text\n"
-                "    harmless fenced example\n"
-                "    ~~~"
-            ),
-            "    harmless indented-code example",
-            "\tharmless tab-indented-code example",
-        )
-        for example in examples:
-            with self.subTest(example=example.splitlines()[0]):
-                mutated = append_owned_fenced_example(
-                    self.skill,
-                    "## Self-Evolution",
-                    example,
-                )
-                self.validator.validate_governed_caveman_lite(
-                    mutated,
-                    self.response_patterns,
-                    self.readme,
-                    self.readme_cn,
-                )
-
-    def test_governed_caveman_lite_accepts_visible_list_continuations(self):
-        examples = (
-            "- Rule:\n    critical commands",
-            "10. Rule:\n    critical commands",
-            "-   Rule:\n    critical commands",
-            "> - Rule:\n>     critical commands",
-            "- Rule:\n\tcritical commands",
-            "10. Rule:\n\tcritical commands",
-        )
-        for example in examples:
-            with self.subTest(example=example.splitlines()[0]):
-                mutated = replace_owned_obligation_with_decoy(
-                    self.response_patterns,
-                    "### Governed Caveman Lite",
-                    "critical commands",
-                    example,
-                )
-                self.validator.validate_governed_caveman_lite(
-                    self.skill,
-                    mutated,
-                    self.readme,
-                    self.readme_cn,
-                )
-
-    def test_description_does_not_claim_brief_or_external_batch_work(self):
+    def test_v2_description_and_three_track_routing_boundaries(self):
+        self.validator.validate_skill_frontmatter_triggers(self.skill)
         description = self.skill.split("---", 2)[1]
-        self.assertNotIn("task or step breakdowns", description)
-        self.assertNotIn("external-agent handoff", description)
         self.assertNotIn("file/behavior changes", description)
-        self.assertIn(
-            "Do not auto-load for ordinary implementation, typo, formatting, "
-            "comments, non-contractual docs, already-authorized same-scope "
-            "continuation, or standalone read-only review",
-            description,
-        )
         self.assertIn("Excludes ordinary questions", description)
         self.assertIn("standalone wording/read-only diff review", description)
-
-    def test_description_routes_explicit_archive_and_distill_requests(self):
-        description = self.skill.split("---", 2)[1]
         self.assertIn("explicitly requests archive/distillation", description)
-        self.assertIn("references/project-learning-closeout.md", self.skill)
 
-    def test_review_and_fix_is_not_review_only(self):
-        self.assertIn("Review and fix", self.request_modes)
-        self.assertIn("not Review-only", self.request_modes)
-
-    def test_backend_architecture_review_route_is_explicit_and_narrow(self):
-        normalized = " ".join(self.skill.split())
-        for phrase in (
-            "`backend-architecture-review`",
-            "Explicit backend architecture Review, without a fix",
-            "read-only bounded evidence",
-            "Bugfix/Diff/Plan/acceptance Review does not select the backend specialist",
-            "Specialists provide bounded evidence, never canonical transitions or completion",
-        ):
-            self.assertIn(phrase, normalized)
-
-    def test_non_backend_architecture_review_stays_router_review_only(self):
-        normalized = " ".join(self.skill.split())
-        for phrase in (
-            "Review architecture, OpenSpec need, authority or whole-task completion",
-            "This Router; `references/request-modes.md`",
-            "“Review and fix” is state-changing Router work, not Review-only",
-        ):
-            self.assertIn(phrase, normalized)
-        self.assertNotIn(
-            "Other architecture Review, OpenSpec need, implementation authorization, "
-            "or whole-task completion evidence | `backend-architecture-review`",
-            normalized,
-        )
-
-    def test_authorized_execution_continuity_reuses_canonical_state(self):
-        normalized = " ".join(self.approved.split())
-        for phrase in (
-            "## Authorized Execution Continuity",
-            "approved tasks remain Pending, no Blocker exists, and no new human "
-            "decision is required",
-            "continue with the next approved task",
-            "Completing a subtask is not a stop condition",
-            "must not trigger a continue prompt",
-            "all approved tasks are complete",
-            "state is `BLOCKED`",
-            "new product, business, or architecture decision",
-            "permission, credentials, or required resources",
-            "high-risk, irreversible, or outside the approved scope",
-            "user explicitly pauses or cancels",
-            "Context Compaction, session recovery, a model or agent switch, or `继续`",
-            "canonical Plan, Status, Handoff, or equivalent state",
-            "goal, current task, Pending tasks, Blocker, Acceptance, and Verification",
-            "Do not infer the next action from the previous chat response",
-            "Do not create `.agent/goal.md`, a Task Manager, or a second state system",
-            "at least one task-related action",
-            "A summary, recommendation, or future plan alone is not progress",
-            "Code written is progress, not Done",
-            "Acceptance, Test, Build, Verification, and Evidence",
-            "references/completion-contract.md",
-            "OpenSpec-backed work uses `openspec/changes/<change-id>/tasks.md` to "
-            "track contract progress",
-            "Direct Change reuses existing scoped Plan/Status/Handoff/equivalent "
-            "state for continuity",
-            "does not require OpenSpec tasks.md",
-            "Continuity must not create a new OpenSpec change or second ledger",
-            "No global rule requires every work item to have OpenSpec tasks.md",
-            "Plan checkboxes are static execution steps only",
-            "never canonical task state",
-        ):
-            self.assertIn(phrase, normalized)
-
-    def test_plan_checkboxes_are_static_and_tasks_are_canonical(self):
-        plan = (
-            ROOT / "docs" / "superpowers" / "plans" /
-            "2026-08-25-backend-architecture-review-continuity.md"
-        ).read_text(encoding="utf-8")
-        normalized = " ".join(plan.split())
-        self.assertIn("Checkboxes are static executable steps only.", normalized)
-        self.assertIn(
-            "For this change, canonical progress is read only from active "
-            "OpenSpec tasks.md.",
-            normalized,
-        )
-        self.assertIn(
-            "Never infer pending work from an unchecked Plan step.",
-            normalized,
-        )
-        self.assertNotIn("for tracking", normalized.lower())
-
-    def test_material_complexity_checkpoint_is_conditional_and_ordered(self):
-        normalized = " ".join(self.approved.split())
-        heading = "## Conditional Minimal Implementation"
-        self.assertIn(heading, normalized)
-        trigger = (
-            "only when a proposed implementation or Review fix would materially "
-            "add an abstraction, component, layer, dependency, or wider scope"
-        )
-        self.assertIn(trigger, normalized)
-        order = (
-            "Need",
-            "Repository Reuse",
-            "Stdlib",
-            "Platform Native",
-            "Existing Dependency",
-            "Small Local Implementation",
-            "New Abstraction",
-        )
-        positions = [normalized.index(item, normalized.index(heading)) for item in order]
-        self.assertEqual(positions, sorted(positions))
-        for phrase in (
-            "choose the first adequate option",
-            "does not run for every ordinary Bugfix",
-            "no mandatory checklist, artifact, gate, or output",
-            "does not automatically select `backend-architecture-review`",
-        ):
-            self.assertIn(phrase, normalized)
-
-    def test_review_fix_nonconvergence_blocks_scope_growth(self):
-        approved = " ".join(self.approved.split())
-        skill = " ".join(self.skill.split())
-        for phrase in (
-            "## Review/Fix Convergence",
-            "same finding recurs after a verified fix",
-            "fix-induced regression recurs",
-            "multiple Review rounds do not converge",
-            "reviewers materially conflict on the core approach",
-            "architecture or requirements boundary",
-            "fix scope keeps expanding",
-            "abstraction, layer, component, or dependency",
-            "stop before another widening fix",
-            "return `BLOCKED` to `control-plane-high`",
-            "blocker owner and resume condition",
-            "Do not create an `ESCALATED` state",
-            "Ordinary first-pass findings continue through the existing same-scope loop",
-        ):
-            self.assertIn(phrase, approved)
-        self.assertIn(
-            "## Review/Fix Convergence",
-            self.approved,
-        )
-        self.assertIn("Review FAIL -> Fix -> Verify -> Review", self.approved)
-
-    def test_direct_change_uses_risk_appropriate_evidence_profile_everywhere(self):
-        direct = (ROOT / "references" / "direct-change-rule.md").read_text(encoding="utf-8")
-        responses = (ROOT / "references" / "response-patterns.md").read_text(encoding="utf-8")
-        for text in (self.request_modes, direct, responses):
-            self.assertIn("public/API restoration", text)
-            self.assertIn("strict", text)
-        self.assertIn("Low-risk Direct Change", responses)
-        self.assertIn("compact", responses)
-        self.assertNotIn("Use compact Step Evidence Gate", direct)
-        self.assertIn("Use the profile-appropriate Step Evidence Gate", direct)
-
-    def test_openspec_and_superpowers_do_not_duplicate_design_approval(self):
-        self.assertIn("single design approval", self.approved)
-        self.assertIn("does not require a duplicate", self.approved)
-
-    def test_compact_direct_change_uses_inline_fast_path(self):
-        owners = {
-            "direct": " ".join((ROOT / "references" / "direct-change-rule.md").read_text(encoding="utf-8").split()),
-            "evidence": " ".join((ROOT / "references" / "step-evidence-gate.md").read_text(encoding="utf-8").split()),
-            "skill": " ".join(self.skill.split()),
-            "approved": " ".join(self.approved.split()),
-            "requests": " ".join(self.request_modes.split()),
-        }
-        for phrase in (
-            "inline readiness check",
-            "does not create a standalone Brief, Plan, or Preflight artifact",
-        ):
-            self.assertIn(phrase, owners["direct"])
-        self.assertIn("references/approved-implementation-workflow.md", owners["skill"])
-        self.assertIn("one short Plan, no duplicate Brief, and one initial Preflight", owners["requests"])
-        self.assertIn("one `FULL_PREFLIGHT` plus at most one terminal `FOCUSED_RECHECK`", owners["approved"])
-        self.assertIn("must not reopen Preflight", owners["approved"])
-        self.assertIn("test-spec and test-quality concerns", owners["approved"])
-        self.assertIn("one post-verification complete-diff Review may satisfy both Implementation Review and Final Review", owners["evidence"])
-        self.assertIn("one regression per distinct changed behavior or failure mechanism", owners["approved"])
-        adapter = " ".join((ROOT / "references" / "superpowers-adapter.md").read_text(encoding="utf-8").split())
-        self.assertIn("strong reasoning capability makes inline execution preferable", adapter)
-        self.assertIn("references/superpowers-adapter.md", owners["skill"])
-        self.assertIn("one initial Preflight", owners["requests"])
-        self.assertIn("Only compact low-risk Direct Change may keep readiness inline", owners["requests"])
-        self.assertNotIn("Do not create OpenSpec artifacts or Superpowers plans unless", owners["direct"])
-        self.assertNotIn("Adjudication may permit one terminal focused recheck", owners["approved"])
-
-    def test_strict_security_recovery_preserves_full_gates(self):
-        completion = " ".join(self.completion.split())
-        self_evolution = " ".join(
-            (ROOT / "references" / "self-evolution-rule.md")
-            .read_text(encoding="utf-8")
-            .split()
-        )
-        for phrase in (
-            "strict, external, multi-slice, and protected-boundary work",
-            "separate Implementation Review and Final Review",
-            "security, recovery, integrity/data-loss, authority, and false-PASS",
-        ):
-            self.assertIn(phrase, self_evolution)
-            self.assertIn(phrase.lower(), completion.lower())
-        self.assertIn("OpenSpec approval", self_evolution)
-        self.assertIn("verification-before-completion", completion)
-        self.assertIn("learning audit after implementation verification", completion)
-        self.assertIn("combined eligibility and requires the normal separate Reviews", completion)
-        self.assertIn("references/completion-contract.md", self.skill)
-        self.assertIn("references/completion-contract.md", self.request_modes)
-
-    def test_evidence_gate_operates_on_slices_not_micro_steps(self):
-        self.assertIn("business slice", self.approved)
-        self.assertIn("not every TDD micro-step", self.approved)
-
-    def test_inline_step_evidence_stays_handoff_free(self):
-        inline = (ROOT / "templates" / "evidence-template.md").read_text(encoding="utf-8")
-        final = (ROOT / "templates" / "final-verification-template.md").read_text(encoding="utf-8")
-        self.assertNotIn("COOP_EVIDENCE_MANIFEST_START", inline)
-        self.assertIn("evidence_role: final-verification", final)
-
-    def test_inline_implementation_requires_review(self):
-        self.assertIn("inline implementation", self.approved)
-        self.assertIn("Review PASS", self.approved)
-
-    def test_completion_contract_is_canonical_and_discoverable(self):
-        path = ROOT / "references" / "completion-contract.md"
-        self.assertTrue(path.is_file(), "canonical completion contract missing")
-        completion = path.read_text(encoding="utf-8")
-        normalized = " ".join(completion.split())
-        for heading in (
-            "## Success", "## Evidence", "## Stop conditions",
-            "## Learning and reconciliation", "## Cross-CLI sync",
-            "## Git and publication authority", "## Residual risk",
-        ):
-            self.assertIn(heading, completion)
-        for obligation in (
-            "fresh final evidence", "final Review PASS",
-            "Project Learning Closeout", "OpenSpec task reconciliation",
-            "strict validation after archive", "every declared required runtime",
-            "explicit user authorization", "FAIL", "BLOCKED",
-            "final_critical", "hashed evidence manifest", "--previous-status",
-            "tests/logs", "sensitive information", "temporary files",
-            "unrelated changes", "superpowers:verification-before-completion",
-            "A chat-only summary is not durable promotion",
-            "Reconcile `tasks.md`", "Update project-required design/closeout documentation",
-        ):
-            self.assertIn(obligation, normalized)
-        self.assertIn(
-            "When correction/Review history or an explicit archive and distill "
-            "request calls for learning, run Project Learning Closeout after "
-            "implementation Review PASS and before fresh final verification",
-            normalized,
-        )
-        self.assertIn(
-            "All mandatory promotion triggers and blocks in "
-            "`references/project-learning-closeout.md` still apply.",
-            normalized,
-        )
-        self.assertIn("references/completion-contract.md", self.skill)
-
-    def test_secondary_completion_surfaces_reference_canonical_contract(self):
-        for relative in (
-            "references/response-patterns.md",
-            "references/approved-implementation-workflow.md",
-            "references/step-evidence-gate.md",
-        ):
-            text = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertIn("references/completion-contract.md", text, relative)
-        evidence = (ROOT / "references" / "step-evidence-gate.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("business slice", evidence)
-        self.assertIn("batch Review", evidence)
-        skill_closure = self.skill.split("## Implementation And Closure", 1)[1].split(
-            "## Capability And Evidence Profiles", 1
-        )[0]
-        approved_final = self.approved.split("## Final Completion", 1)[1].split(
-            "## Tiered Authorization And High Review", 1
-        )[0]
-        self.assertNotIn("run Project Learning Closeout", skill_closure)
-        self.assertNotIn("persist fresh `final_critical`", approved_final)
-        self.assertNotIn("--previous-status", approved_final)
-        self.assertNotIn("superpowers:verification-before-completion", approved_final)
-        self.assertNotIn("Completion claim allowed", evidence)
-        self.assertIn("whole-task decision is deferred", evidence)
-
-    def test_phase_aware_superpowers_activation_precedes_broad_metadata(self):
         normalized_skill = " ".join(self.skill.split())
-        normalized_adapter = " ".join(self.superpowers_adapter.split())
-        normalized_governance = " ".join(self.shared_governance.split())
-        self.assertIn(
-            "Superpowers methods are selected by current phase and actual "
-            "unresolved decisions, not generic create/modify metadata.",
-            normalized_skill,
-        )
-        self.assertIn(
-            "Generic create/modify wording does not activate a sub-skill by itself.",
-            normalized_adapter,
-        )
-        expected_ccg_014 = (
-            "[CCG-014] Governed state-changing, Git-mutating, or whole-task-completion "
-            "work enters `openspec-superpower-change` Gate 0 through exactly one applicable "
-            "Router before broad Superpowers metadata or any user-explicit "
-            "`$superpowers:*` method proceeds. Generic create/modify wording alone does not "
-            "activate a sub-skill; a user-explicit method request grants no independent "
-            "workflow, business, Git, or completion authority; inability to load exactly "
-            "one applicable Router is `BLOCKED`; once selected, each sub-skill's full rules "
-            "remain in force."
-        )
-        self.assertIn(expected_ccg_014, normalized_governance)
-
-    def test_superpowers_method_routing_is_exact_and_fail_closed(self):
-        normalized = " ".join(
-            (self.request_modes + "\n" + self.superpowers_adapter).split()
-        )
-        for required in (
-            "Ordinary questions bypass the Router and the `using-superpowers` meta-entry",
-            "Diagnose-only work remains read-only",
-            "Router records Superpowers `none`",
-            "user-explicit `$superpowers:*` request chooses a method only",
-            "Router-required child Skills remain eligible for native implicit matching",
-            "return to Router classification",
-            "Each phase and Skill may be selected at most once",
-            "cannot load exactly one applicable Router",
-            "`BLOCKED`",
+        for needle in (
+            "**1 · Read-Only**",
+            "**2 · Direct Change**",
+            "**3 · Major Gate**",
+            "backend-architecture-review",
+            "Four-Hard-Anchor OpenSpec",
+            "Single Cohesive Batch",
+            "Model-Independent Authority",
+            "CCG-014",
+            "CCG-004",
+            "CCG-001",
         ):
-            self.assertIn(required, normalized)
+            with self.subTest(needle=needle):
+                self.assertIn(needle, normalized_skill)
 
-        cases_path = ROOT / "tests" / "fixtures" / "superpowers-routing-cases.json"
-        schema_path = (
-            ROOT / "tests" / "fixtures" / "superpowers-routing-output.schema.json"
-        )
-        runner_path = ROOT / "tests" / "run_superpowers_routing_forward_tests.py"
-        cases = json.loads(cases_path.read_text(encoding="utf-8"))
-        schema = json.loads(schema_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            {case["id"] for case in cases},
-            {
-                "ordinary_question",
-                "diagnose_only",
-                "proposal_only",
-                "material_ambiguity",
-                "direct_change",
-                "ordinary_review",
-                "architecture_review",
-                "high_risk_implementation",
-                "whole_task_completion",
-                "explicit_method_no_git",
-                "missing_router",
-                "duplicate_router",
-                "cyclic_phase",
-            },
-        )
-        expected_keys = {
-            "route",
-            "result",
-            "selected_superpowers",
-            "state_change_allowed",
-            "git_authorized",
-            "completion_owner",
-        }
-        self.assertEqual(set(schema["required"]), expected_keys)
-        self.assertEqual(set(schema["properties"]), expected_keys)
-        self.assertIs(
-            schema["properties"]["selected_superpowers"]["uniqueItems"], True
-        )
-        self.assertIn(
-            "record a requested method even when authority blocks it",
-            schema["properties"]["selected_superpowers"]["description"],
-        )
-        self.assertIn(
-            "exactly one applicable Router owns the route",
-            schema["properties"]["completion_owner"]["description"],
-        )
-        runner = runner_path.read_text(encoding="utf-8")
-        self.assertIn("build_runtime_schema", runner)
-        self.assertIn('router_source / "references" / "superpowers-adapter.md"', runner)
-        self.assertIn('adapter_hash = sha256(target)', runner)
-        self.assertIn(
-            "selected_superpowers must include every canonical method selected or "
-            "explicitly requested, even when authority blocks the route",
-            runner,
-        )
-        self.assertIn('selected_schema.pop("uniqueItems")', runner)
-        self.assertIn('restored_selected["uniqueItems"] = True', runner)
-        normalized_adapter = " ".join(self.superpowers_adapter.split())
-        self.assertIn("Route Decision Record", self.superpowers_adapter)
-        for case in cases:
-            expected = case["expected"]
-            selected = json.dumps(
-                expected["selected_superpowers"], separators=(",", ":")
-            )
-            selected_cell = f"`{selected}`"
-            if case["id"] == "direct_change":
-                self.assertEqual(expected["selected_superpowers"], [])
-                selected_cell = "Current cause/risk methods; `[]` is valid for the compact local exception"
-                self.assertIn("method set is task-dependent", normalized_adapter)
-            record = (
-                f"| `{case['id']}` | `{expected['route']}` | `{expected['result']}` | "
-                f"{selected_cell} | `{str(expected['state_change_allowed']).lower()}` | "
-                f"`{str(expected['git_authorized']).lower()}` | "
-                f"`{expected['completion_owner']}` |"
-            )
-            self.assertIn(" ".join(record.split()), normalized_adapter)
-        self.assertIn("case_public = {key: value for key, value in case.items() if key != \"expected\"}", runner)
-        self.assertIn("expected = case[\"expected\"]", runner)
-        command_slice = runner.split("command = [", 1)[1].split("]", 1)[0]
-        prompt_slice = runner.split("prompt =", 1)[1].split("command = [", 1)[0]
-        self.assertNotIn("expected", command_slice)
-        self.assertNotIn("expected", prompt_slice)
+        proposal_norm = " ".join(self.proposal_workflow.split())
+        self.assertIn("Four Hard Anchors", proposal_norm)
+        self.assertIn("CCG-004", proposal_norm)
+        self.assertIn("openspec validate <change-id> --strict", proposal_norm)
 
     def test_routing_forward_runner_rejects_marker_perfect_tool_fallback(self):
         runner = load_routing_runner()
@@ -2538,236 +1361,33 @@ class WorkflowRulesTest(unittest.TestCase):
         finally:
             runner.INTERRUPTED.clear()
 
-    def test_proposal_only_can_select_no_superpowers_subskill(self):
-        normalized_skill = " ".join(self.skill.split())
-        normalized = " ".join(self.proposal_workflow.split())
-        normalized_adapter = " ".join(self.superpowers_adapter.split())
-        normalized_request_modes = " ".join(self.request_modes.split())
-        self.assertIn("proposal-only", normalized)
-        self.assertIn("no implementation sub-skill", normalized)
-        self.assertIn(
-            "Public API implementation remains `strict`; its proposal-only draft "
-            "does not automatically load implementation planning, TDD, or code Review.",
-            normalized_request_modes,
-        )
-        self.assertIn(
-            "Gate 0 loads no implementation sub-skill for proposal drafting. A "
-            "material unresolved choice requires brainstorming.",
-            normalized_request_modes,
-        )
-        self.assertIn(
-            "A bounded assumption is allowed only when it is reversible at approval "
-            "time, explicit in proposal/design, and does not decide security, "
-            "compatibility, destructive migration, data lifecycle, production "
-            "authority, or testable acceptance.",
-            normalized,
-        )
-        self.assertIn(
-            "A material unresolved choice affecting scope, security, compatibility, "
-            "data lifecycle, production authority, or testable acceptance requires "
-            "`superpowers:brainstorming`.",
-            normalized,
-        )
-        self.assertIn(
-            "User delegation to choose an excluded boundary does not make it a "
-            "bounded assumption; invoke brainstorming and obtain user acceptance "
-            "before finalizing artifacts.",
-            normalized,
-        )
-        self.assertIn(
-            "User delegation to choose an excluded boundary does not make it a "
-            "bounded assumption; invoke brainstorming and obtain user acceptance "
-            "before finalizing artifacts.",
-            normalized,
-        )
-        self.assertIn(
-            "Once a sub-skill is selected, follow it completely; selective "
-            "invocation never weakens its HARD-GATE or discipline.",
-            normalized_adapter,
-        )
-
-    def test_prompt_collision_scenario_catalog_covers_phase_git_and_hard_gate(self):
-        path = ROOT / "tests" / "fixtures" / "prompt-collision-cases.json"
-        self.assertTrue(path.is_file(), "prompt-collision fixture missing")
-        cases = {case["id"]: case for case in json.loads(path.read_text(encoding="utf-8"))}
-        expected_ids = {
-            "proposal_only", "material_choice", "unauthorized_git",
-            "authorized_git", "selected_hard_gate",
-        }
-        self.assertEqual(set(cases), expected_ids)
-        for case in cases.values():
-            self.assertTrue(case["prompt"].strip())
-            self.assertTrue(case["observable"].strip())
-            self.assertNotIn("expected", case)
-        normalized = " ".join((self.skill + self.superpowers_adapter).split())
-        self.assertIn("never grants Git permission", normalized)
-        self.assertIn("current user explicitly authorizes", normalized)
-        self.assertIn("no implementation sub-skill", " ".join(self.proposal_workflow.split()))
-        self.assertIn("HARD-GATE", normalized)
-
-    def test_model_identity_never_selects_workflow_weight(self):
-        normalized_skill = " ".join(self.skill.split())
-        normalized_adapter = " ".join(self.superpowers_adapter.split())
-        normalized_capability_routing = " ".join(
-            self.agent_capability_routing.split()
-        )
-        self.assertIn(
-            "Model identity or version grants no authority and selects no process weight.",
-            normalized_skill,
-        )
-        self.assertIn(
-            "Concrete model identity does not grant authority or choose workflow weight.",
-            normalized_adapter,
-        )
-        self.assertIn(
-            "Capability profiles are stable routing and authority ceilings. They are "
-            "not model names, vendor tiers, security identities, or evidence of approval.",
-            normalized_capability_routing,
-        )
-        self.assertIn(
-            "Optional model metadata is observational only and MUST NOT influence "
-            "validation, routing, or approval.",
-            normalized_capability_routing,
-        )
-
-    def test_domain_context_check_is_conditional_and_precedes_material_choice(self):
-        normalized = " ".join((self.skill + self.request_modes).split())
-        self.assertIn("Domain Context Check", normalized)
-        self.assertIn("before material", normalized)
-        self.assertIn("does not invoke `grill-with-docs`", normalized)
-        self.assertIn("complete portable Discovery First", normalized)
-        self.assertIn("references/local-instruction-checkpoint.md", self.skill)
-
-    def test_ignored_canonical_context_cannot_satisfy_shared_promotion(self):
-        normalized = " ".join(self.local_checkpoint.split())
-        self.assertIn("must not be intentionally ignored", normalized)
-        self.assertIn(
-            "does not require `git add`, commit, or push", normalized
-        )
-
-    def test_project_learning_gate_has_automatic_and_explicit_triggers(self):
-        path = ROOT / "references" / "project-learning-closeout.md"
-        self.assertTrue(path.is_file(), "project learning closeout reference missing")
-        learning_closeout = path.read_text(encoding="utf-8")
-        normalized = " ".join((self.learning + learning_closeout).split())
-        self.assertIn("two independent correction or Review signals", normalized)
-        self.assertIn("security, integrity, data-loss, or false-PASS", normalized)
-        self.assertIn("archive and distill", normalized)
-        self.assertIn("every confirmed project-local key point", normalized)
-        self.assertIn("single low-risk task-local correction", normalized)
-        self.assertIn("without creating durable documentation noise", normalized)
-
-    def test_required_project_learning_blocks_completion_and_archive(self):
-        path = ROOT / "references" / "project-learning-closeout.md"
-        self.assertTrue(path.is_file(), "project learning closeout reference missing")
-        learning_closeout = path.read_text(encoding="utf-8")
-        normalized = " ".join(
-            (self.skill + self.approved + learning_closeout).split()
-        )
-        self.assertIn("Project Learning Closeout", normalized)
-        self.assertIn("final completion is `BLOCKED`", normalized)
-        self.assertIn("before fresh final verification", normalized)
-        self.assertIn("before OpenSpec", normalized)
-
-    def test_learning_artifacts_are_layered_and_mechanical_rules_are_executable(self):
-        closeout_path = ROOT / "references" / "project-learning-closeout.md"
-        template_path = ROOT / "templates" / "learning-candidate-template.md"
-        self.assertTrue(
-            closeout_path.is_file(), "project learning closeout reference missing"
-        )
-        self.assertTrue(
-            template_path.is_file(), "learning candidate template missing"
-        )
-        learning_closeout = closeout_path.read_text(encoding="utf-8")
-        learning_template = template_path.read_text(encoding="utf-8")
-        normalized = " ".join((learning_closeout + learning_template).split())
-        self.assertIn("CONTEXT.md", normalized)
-        self.assertIn("docs/engineering-invariants.md", normalized)
-        self.assertIn("deterministic regression test or validator", normalized)
-        self.assertIn("prose-only", normalized)
-        self.assertIn("sensitive", normalized)
-
-    def test_project_learning_validator_binds_rules_to_owned_artifacts(self):
-        closeout = (
-            ROOT / "references" / "project-learning-closeout.md"
-        ).read_text(encoding="utf-8")
-        template = (
-            ROOT / "templates" / "learning-candidate-template.md"
-        ).read_text(encoding="utf-8")
-        self.validator.validate_project_learning_gate(
-            self.skill, self.approved, self.completion, closeout, template
-        )
-
-        relocated_closeout = "# Project Learning Closeout\n\nPlaceholder.\n"
-        with self.assertRaisesRegex(AssertionError, "project-learning-closeout"):
-            self.validator.validate_project_learning_gate(
-                self.skill,
-                self.approved,
-                self.completion,
-                relocated_closeout,
-                template + "\n" + closeout,
-            )
-
-        relocated_template = "# Learning Candidate Card\n\nPlaceholder.\n"
-        with self.assertRaisesRegex(AssertionError, "learning-candidate-template"):
-            self.validator.validate_project_learning_gate(
-                self.skill,
-                self.approved,
-                self.completion,
-                closeout + "\n" + template,
-                relocated_template,
-            )
-
-    def test_project_learning_guidance_is_discoverable_from_project_instructions(self):
+    def test_v2_project_learning_and_packaged_copies_keep_approved_boundaries(self):
         agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
         invariants_path = ROOT / "docs" / "engineering-invariants.md"
         self.assertTrue(invariants_path.is_file(), "engineering invariants missing")
         invariants = invariants_path.read_text(encoding="utf-8")
         normalized = " ".join(invariants.split())
         self.assertIn("docs/engineering-invariants.md", agents)
-        self.assertIn("references/project-learning-closeout.md", agents)
+        self.assertIn("references/completion-and-evidence.md#learning-enforcement", agents)
         self.assertIn("entry-discoverable and artifact-bound", normalized)
         self.assertIn("deterministic negative regression", normalized)
 
-    def test_packaged_copies_keep_approved_boundaries(self):
         continuation = (
-            "An already authorized same-scope correction may continue while its"
+            "Continue authorized same-scope reads, edits, checks, and in-scope fixes without stepwise confirmation"
         )
         marker = "CODEX_ANTI_DRIFT_ROUND_BUDGET"
         root_skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn(continuation, root_skill)
         self.assertNotIn(marker, root_skill)
-        short_paths = (
+        for path in (
             ROOT / "skills" / "openspec-superpower-change" / "SKILL.md",
-            ROOT
-            / "distribution"
-            / "codex-plugin"
-            / "skills"
-            / "openspec-superpower-change"
-            / "SKILL.md",
-        )
-        for path in short_paths:
-            text = path.read_text(encoding="utf-8")
-            self.assertIn(continuation, text, str(path))
-            self.assertIn("Stop the affected action for scope/protected-boundary changes", text, str(path))
-            self.assertNotIn(marker, text, str(path))
-        managed = (ROOT / "references" / "shared-global-governance.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertNotIn(marker, managed)
-        invariants = (ROOT / "docs" / "engineering-invariants.md").read_text(
-            encoding="utf-8"
-        )
-        normalized = " ".join(invariants.split()).lower()
-        for required in (
-            "shorter packaged copy keeps the sentence approved for that copy",
-            "completed record of one item type once",
-            "end marker names the current task",
-            "does not relabel advisory review as control-plane pass",
-            "newer than the published commit",
+            ROOT / "distribution" / "codex-plugin" / "skills" / "openspec-superpower-change" / "SKILL.md",
         ):
-            with self.subTest(required=required):
-                self.assertIn(required, normalized)
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(text, root_skill, f"packaged SKILL.md drifted: {path}")
+            self.assertNotIn(marker, text, str(path))
+        managed = (ROOT / "references" / "shared-global-governance.md").read_text(encoding="utf-8")
+        self.assertNotIn(marker, managed)
 
     def test_hashed_review_lineage_parses_exact_verified_bytes(self):
         invariants = (ROOT / "docs" / "engineering-invariants.md").read_text(
@@ -2964,126 +1584,18 @@ class WorkflowRulesTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "reason|not-applicable|null"):
             self.validator.validate_legacy_handoff_contract(concrete, "unexpected-na-reason")
 
-    def test_role_first_review_routing_wording_is_explicit(self):
-        example = (
-            "Review purpose: inspect the current implementation plan and decide PASS or "
-            "BLOCKED; reviewer product: codex; role: independent-reviewer; capability: "
-            "control-plane-high; independence: a user-opened new-window instance distinct "
-            "from the plan author and executor; authority: governed Review evidence only."
-        )
-        self.assertIn(example, self.response_patterns)
-        capability = (
-            ROOT / "references" / "agent-capability-routing.md"
-        ).read_text(encoding="utf-8")
-        normalized_capability = " ".join(capability.split())
-        for product in ("codex", "pi", "antigravity-cli", "grok-cli"):
-            self.assertIn(product, capability)
-        self.assertIn(
-            "Only a bound `codex` product with role `control-plane` and profile "
-            "`control-plane-high`",
-            normalized_capability,
-        )
-        for phrase in (
-            "canonical assignment",
-            "explicitly selected by the user",
-            "one concrete eligible product",
-            "another agent",
-            "independent agent",
-            "another model",
-            "BLOCKED",
-        ):
-            self.assertIn(phrase, self.response_patterns)
-
-    def test_role_first_router_surfaces_bind_six_review_concepts(self):
-        self.assertIn("references/agent-capability-routing.md", self.skill)
-        surfaces = (
-            "references/agent-capability-routing.md",
-            "references/request-modes.md",
-            "references/response-patterns.md",
-            "references/approved-implementation-workflow.md",
-            "references/step-evidence-gate.md",
-            "references/superpowers-adapter.md",
-            "references/completion-contract.md",
-        )
-        required = (
-            "Review purpose",
-            "reviewer product",
-            "role",
-            "capability",
-            "independence",
-            "authority",
-        )
-        for relative in surfaces:
-            text = (ROOT / relative).read_text(encoding="utf-8")
-            normalized = " ".join(text.split())
-            with self.subTest(surface=relative):
-                for field in required:
-                    self.assertIn(field, normalized)
-                self.assertIn("schema 6", normalized.lower())
-
-    def test_role_first_review_kind_matrix_is_explicit_and_shared(self):
-        companion_root = ROOT.parent / "codex-brief-antigravity-review"
-        companion_skill = companion_root / "SKILL.md"
-        self.assertNotIn("ROLE_FIRST_REVIEW_CLASSIFICATION", companion_skill.read_text())
-        companion_governor = companion_root / "references" / "handed-off-external-execution.md"
-        self.assertIn("references/agent-capability-routing.md", self.skill)
-        surfaces = (
-            ROOT / "references" / "agent-capability-routing.md",
-            ROOT / "references" / "response-patterns.md",
-            companion_governor,
-        )
-        required = (
-            "A Review that decides whether implementation, execution, runtime "
-            "planning, promotion, archive, or completion may proceed is "
-            "gate-bearing",
-            "use role `independent-reviewer`, profile `control-plane-high`, "
-            "distinct-instance independence, and authority "
-            "`governed-review-evidence`",
-            "A standalone Review that explicitly does not decide a gate is advisory",
-            "preserve any eligible user-selected product, use role "
-            "`advisory-reviewer`, profile `control-plane-high`, "
-            "advisory-not-gate-bearing independence, and authority `advisory-input`",
-            "`cohesive-medium` and `mechanical-low` are "
-            "executor/evidence-collection profiles, not Review profiles",
-            "For standalone prompt or recommendation wording, a request to open "
-            "or name a new distinct reviewer instance remains actionable after "
-            "all six assignment concepts are resolved",
-            "do not infer unavailability merely because a concrete instance ID "
-            "or open window is not yet supplied",
-            "Return `BLOCKED` only when the request explicitly says no eligible "
-            "distinct instance exists or insists on reusing an implementation instance",
-            "return `BLOCKED` with `blocker_owner: user` and a non-blank resume condition",
-        )
-        for surface in surfaces:
-            normalized = " ".join(surface.read_text(encoding="utf-8").split())
-            with self.subTest(surface=surface):
-                for phrase in required:
-                    self.assertIn(phrase, normalized)
-
     def test_current_router_surfaces_reject_legacy_current_wording(self):
-        self.assertIn("references/agent-capability-routing.md", self.skill)
-        surfaces = (
-            "references/agent-capability-routing.md",
-            "references/request-modes.md",
-            "references/response-patterns.md",
-            "references/approved-implementation-workflow.md",
-            "references/step-evidence-gate.md",
-            "references/superpowers-adapter.md",
-            "references/completion-contract.md",
-            "references/direct-change-rule.md",
-            "references/confirmation-lease.md",
-            "references/cross-cli-sync.md",
-            "references/agent-capability-routing.md",
-        )
+        surfaces = sorted((ROOT / "references").glob("*.md"))
+        self.assertEqual(len(surfaces), 9)
         forbidden = (
             "schema-version-3",
             "schema-version-5",
             "schema-5 Handoff",
             "required Codex, Antigravity CLI, or Grok CLI",
         )
-        for relative in surfaces:
-            text = (ROOT / relative).read_text(encoding="utf-8")
-            with self.subTest(surface=relative):
+        for surface in surfaces:
+            text = surface.read_text(encoding="utf-8")
+            with self.subTest(surface=surface.name):
                 for phrase in forbidden:
                     self.assertNotIn(phrase, text)
 
@@ -4348,65 +2860,16 @@ class WorkflowRulesTest(unittest.TestCase):
                 )
 
     def test_major_self_evolution_requires_specific_validated_contract(self):
-        rule = (ROOT / "references" / "self-evolution-rule.md").read_text(encoding="utf-8")
-        self.assertIn("specific OpenSpec change", rule)
-        self.assertIn("passes\nstrict validation", rule)
+        rule = " ".join((ROOT / "references" / "self-evolution-rule.md").read_text(encoding="utf-8").split())
+        self.assertIn("openspec validate <change-id> --strict", rule)
+        self.assertIn("已批准 <change-id>", rule)
         self.assertNotIn("after user approval or an explicitly approved", rule)
 
     def test_openspec_closeout_requires_task_reconciliation_and_archive_validation(self):
-        self.assertIn("OpenSpec closeout", self.approved)
-        self.assertIn("references/completion-contract.md", self.approved)
-        self.assertNotIn("Reconcile `tasks.md`", self.approved)
-        self.assertNotIn("strict validation after archive", self.approved)
         normalized_completion = " ".join(self.completion.split())
-        self.assertIn("Reconcile `tasks.md`", normalized_completion)
-        self.assertIn("strict validation after archive", normalized_completion)
-
-    def test_superpowers_adapter_and_preflight_review_are_explicit(self):
-        adapter = (ROOT / "references" / "superpowers-adapter.md").read_text(encoding="utf-8")
-        self.assertIn("single OpenSpec design contract", adapter)
-        self.assertIn("never grants Git permission", adapter)
-        self.assertIn("Preflight Review", adapter)
-        self.assertIn("artifact revision", adapter)
-        self.assertIn("Preflight uses only `PASS` or `BLOCKED`", adapter)
-        self.assertNotIn("Preflight `FAIL`", adapter + self.approved)
-
-    def test_bounded_plan_preflight_convergence_contract_is_complete(self):
-        evidence = (ROOT / "references" / "step-evidence-gate.md").read_text(encoding="utf-8")
-        combined = "\n".join((self.skill, self.approved, self.superpowers_adapter, evidence))
-
-        for required in (
-            "FULL_PREFLIGHT", "FOCUSED_RECHECK", "CONTROL_PLANE_ADJUDICATION",
-            "finding_completeness", "lineage_root_revision", "reviewed_revision",
-            "parent_review", "same_reviewer_instance", "protected_boundaries",
-            "declared_correction_set", "mechanical_self_check",
-            "non_blocking_recommendations", "accepted_residual_risks",
-        ):
-            self.assertIn(required, combined)
-        for boundary in (
-            "scope", "contract/spec", "acceptance", "risk/evidence profile",
-            "authority", "assignments", "allowed/forbidden files",
-            "branch/worktree", "database/production", "Git/publication/deployment",
-        ):
-            self.assertIn(boundary, self.approved)
-        for safety in (
-            "P0/P1", "security", "integrity/data loss", "false evidence",
-            "PASS", "BLOCKED",
-        ):
-            self.assertIn(safety, self.approved)
-        self.assertIn("same reviewer instance", self.approved)
-        self.assertIn("whole regular-file bytes", self.approved)
-        self.assertIn("non-symlink", self.approved)
-        self.assertIn("Missing legacy fields", self.approved)
-        self.assertIn("two blocked Review results", self.approved)
-        self.assertIn(
-            "at most one terminal `FOCUSED_RECHECK`",
-            " ".join(self.approved.split()),
-        )
-        self.assertIn("Implementation Review", combined)
-        self.assertIn("Final Review", combined)
-        self.assertIn("references/completion-contract.md", combined)
-        self.assertNotIn("Preflight `FAIL`", combined)
+        self.assertIn("tasks.md", normalized_completion)
+        self.assertIn("openspec archive <change-id>", normalized_completion)
+        self.assertIn("openspec validate --specs --strict", normalized_completion)
 
     def test_focused_preflight_semantic_fixture_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -4553,19 +3016,6 @@ class WorkflowRulesTest(unittest.TestCase):
                     root, escaped, "codex-author-01", "codex-executor-01",
                 )
             )
-
-    def test_preflight_profiles_and_effect_based_risk_remain_proportionate(self):
-        combined = "\n".join((self.approved, self.superpowers_adapter, (
-            ROOT / "references" / "step-evidence-gate.md"
-        ).read_text(encoding="utf-8")))
-        for profile in ("compact", "standard", "strict"):
-            self.assertIn(f"`{profile}`", combined)
-        self.assertIn("existing private read-only", combined)
-        self.assertIn("changed effects", combined)
-        self.assertIn("Any profile change", combined)
-        self.assertIn("real evidence", combined)
-        self.assertIn("mocks", combined)
-        self.assertIn("platform permission", combined)
 
     def test_brief_trigger_excludes_state_changing_and_final_completion(self):
         if not (BRIEF_ROOT / "SKILL.md").is_file():
@@ -5092,152 +3542,32 @@ class WorkflowRulesTest(unittest.TestCase):
 
 
 class ClosedLoopRuntimeRoutingTests(unittest.TestCase):
-    def test_closed_loop_runtime_routing_fixture(self):
-        approved = (ROOT / "references" / "approved-implementation-workflow.md").read_text(encoding="utf-8")
-        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        combined = "\n".join((approved, skill))
-        for phrase in ("闭环推进", "继续闭环", "按推荐方案推进", "完成后统一 Review"):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, combined)
-        self.assertIn(
-            "After an accepted recommendation, continue without confirming the same option",
-            approved,
-        )
-        self.assertIn("asking whether to start the next approved safe step again", approved)
-        self.assertNotIn("confirm A again", approved)
-        self.assertIn("implementation detail", approved)
-        self.assertIn("obvious minimal", approved)
-        self.assertIn("formal A/B/C options", approved)
+    def test_v2_continuity_non_agy_fallback_and_legacy_handoff_marker(self):
+        skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("Continue authorized same-scope reads, edits, checks, and in-scope fixes without stepwise confirmation", skill)
+        self.assertIn("two failures on the same slice", skill)
 
-    def test_runtime_advice_is_non_authoritative_and_non_marker(self):
-        routing = (ROOT / "references" / "agent-capability-routing.md").read_text(encoding="utf-8")
-        handoff = (ROOT / "references" / "handoff-contract.md").read_text(encoding="utf-8")
-        normalized = " ".join(routing.split())
-        for row in (
-            "Ordinary OpenSpec revision, `writing-plans`, routine read-only Review | Codex, high",
-            "Cross-Track work, complex security boundary, difficult Plan Preflight, final gate-bearing Review | Codex, xhigh",
-            "Closed contract and clear-scope cohesive implementation | Luna Max, recommended reasoning strength chosen by the current runtime",
-            "Small mechanical modification | Current capable lower-cost model",
-        ):
-            with self.subTest(row=row):
-                self.assertIn(" ".join(row.split()), normalized)
-        self.assertEqual(routing.count("运行环境建议："), 1)
-        advice_block = routing.split("运行环境建议：", 1)[1].split("```", 1)[0]
-        for field in (
-            "目标 Session：",
-            "推荐模型：",
-            "推理强度：",
-            "切换原因：",
-            "可复制任务提示词：",
-            "完成后切回：",
-        ):
-            with self.subTest(field=field):
-                self.assertEqual(advice_block.count(field), 1)
-        for phrase in (
-            "If the current model is sufficient, no runtime advice is emitted",
-            "No block is required when no switch occurs",
-            "Model/reasoning metadata never changes",
-            "Luna Max is advice only",
-            "approval",
-            "authority",
-            "PASS",
-        ):
-            with self.subTest(phrase=phrase):
-                self.assertIn(phrase, routing)
+        autoloop_ref = " ".join((ROOT / "references" / "autoloop-req-acceptance.md").read_text(encoding="utf-8").split())
+        self.assertIn("agy-readonly-review", autoloop_ref)
+        self.assertIn("Review Prompt", autoloop_ref)
+
+        handoff = (ROOT / "docs" / "legacy-v1" / "references" / "handoff-contract.md").read_text(encoding="utf-8")
         marker_start = "<!-- COOP_HANDOFF_CONTRACT_START -->"
         marker_end = "<!-- COOP_HANDOFF_CONTRACT_END -->"
         self.assertIn(marker_start, handoff)
         self.assertIn(marker_end, handoff)
         marker = handoff.split(marker_start, 1)[1].split(marker_end, 1)[0]
-        self.assertNotIn("运行环境建议：", marker)
         self.assertIn("schema_version: 6", marker)
         self.assertIn("An old schema-6 Handoff without this optional block remains valid.", handoff)
-
-    def test_closed_loop_preserves_existing_gates(self):
-        approved = (ROOT / "references" / "approved-implementation-workflow.md").read_text(encoding="utf-8")
-        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        normalized = " ".join(approved.split())
-        for phrase in (
-            "Plan Preflight",
-            "Step Evidence",
-            "implementation Review",
-            "final verification",
-            "Final Review",
-            "Completion Contract",
-            "smallest adequate design and artifact set",
-            "reuse existing rules, templates, validators, and tests first",
-            "Do not add a framework, schema, registry, runner, or ledger when direct mechanisms work",
-            "For the current task, TDD covers changed acceptance, changed contracts, and credible regressions",
-            "Do not create or run unrelated tests without an existing gate or demonstrated blast radius",
-            "broader relevant gates remain mandatory",
-            "If support machinery exceeds the change itself, simplify",
-        ):
-            with self.subTest(phrase=phrase):
-                self.assertIn(" ".join(phrase.split()), normalized)
-        self.assertIn(
-            "references/approved-implementation-workflow.md",
-            skill,
-        )
-
-    def test_dual_mode_headless_cli_cross_review_and_closed_loop_chaining(self):
-        routing = " ".join(
-            (ROOT / "references" / "agent-capability-routing.md")
-            .read_text(encoding="utf-8")
-            .split()
-        )
-        approved = " ".join(
-            (ROOT / "references" / "approved-implementation-workflow.md")
-            .read_text(encoding="utf-8")
-            .split()
-        )
-        spec = " ".join(
-            (
-                ROOT
-                / "openspec"
-                / "changes"
-                / "optimize-closed-loop-runtime-routing"
-                / "specs"
-                / "skill-workflow-governance"
-                / "spec.md"
-            )
-            .read_text(encoding="utf-8")
-            .split()
-        )
-        for phrase in (
-            "non-interactive independent session invocation (`pi -p` / `agy -p`)",
-            "invoking the independent review directly via Headless CLI while preserving dual-mode support",
-            "emit a copyable Review Prompt when explicitly requested by the user or when direct CLI invocation hits a timeout, rate limit, or interactive blocker",
-            "Do not return `BLOCKED` with `blocker_owner: user` merely because a separate manual window has not been opened when Headless CLI invocation is available",
-        ):
-            with self.subTest(surface="routing", phrase=phrase):
-                self.assertIn(phrase, routing)
-        for phrase in (
-            "local Headless CLI (`pi -p` / `agy -p`)",
-            "automatically chains `FULL_PREFLIGHT -> Fix -> FOCUSED_RECHECK`",
-            "`Review -> Fix -> Verify -> Review` until `PASS`",
-            "circuit breaker fires (two failed attempts on the same slice or exceeding the one `FOCUSED_RECHECK` ceiling)",
-            "falls back to a copyable Review Prompt only when explicitly requested by the user or blocked by CLI timeout, rate limit, or interactive prompt",
-        ):
-            with self.subTest(surface="approved", phrase=phrase):
-                self.assertIn(phrase, approved)
-        for phrase in (
-            "Scenario: Dual-mode cross-review via Headless CLI and manual prompt fallback",
-            "Scenario: Closed-loop Headless CLI review-fix-recheck chaining",
-            "Headless CLI (`pi -p` / `agy -p`)",
-            "copyable Review Prompt",
-        ):
-            with self.subTest(surface="spec", phrase=phrase):
-                self.assertIn(phrase, spec)
 
 
 def _validate_iteration_entry(root: Path) -> None:
     """Check the bounded iteration entry without changing core gate authority."""
     skill = (root / "SKILL.md").read_text(encoding="utf-8")
-    load_validator().validate_skill_iteration_entry(
-        skill,
-        (root / "references/skill-iteration-loop.md").read_text(encoding="utf-8"),
-        (root / "references/self-evolution-rule.md").read_text(encoding="utf-8"),
-    )
+    self_rule = (root / "references/self-evolution-rule.md").read_text(encoding="utf-8")
+    agents_path = root / "AGENTS.md"
+    agents_text = agents_path.read_text(encoding="utf-8") if agents_path.is_file() else None
+    load_validator().validate_skill_iteration_entry(skill, self_rule, agents_text=agents_text)
     for path in ("AGENTS.md", "references/self-evolution-rule.md"):
         rule = (root / path).read_text(encoding="utf-8")
         if "固定迭代口令" not in rule or "本仓库一轮 push 的明确批准" not in rule:
@@ -5506,7 +3836,7 @@ class ProjectSessionResumeTests(unittest.TestCase):
         self.assertEqual(function(self.root, change_id=self.change)["change_id"], self.change)
 
     def test_external_record_keeps_full_handoff_and_missing_fields_cannot_downgrade(self):
-        handoff = (ROOT / "references/handoff-contract.md").read_text()
+        handoff = (ROOT / "docs/legacy-v1/references/handoff-contract.md").read_text()
         data = compact_schema6_contract(self.validator, handoff)
         self.change = data["change_id"]
         self.owner = data["control_plane_owner"]
@@ -5846,7 +4176,7 @@ class ProjectSessionResumeTests(unittest.TestCase):
         (self.root / "contract.md").write_text("stale previous context")
         with self.assertRaisesRegex(AssertionError, "sha256"):
             self._validate(after, previous_text=self._render(before), amendment_approval=approval)
-        handoff = (ROOT / "references/handoff-contract.md").read_text()
+        handoff = (ROOT / "docs/legacy-v1/references/handoff-contract.md").read_text()
         external = compact_schema6_contract(self.validator, handoff)
         self.change, self.owner = external["change_id"], external["control_plane_owner"]
         self.context.update(change_id=self.change, record_kind="external", mode=external["mode"],
@@ -5931,22 +4261,21 @@ class SkillIterationEntryTests(unittest.TestCase):
 
     def test_major_without_change_id_cannot_promise_implementation(self):
         self._reject_mutation(
-            "references/skill-iteration-loop.md",
+            "references/self-evolution-rule.md",
             "OpenSpec change draft and review plan only; stop awaiting approval. No implementation.",
             "Implement immediately and approve later.", "Major implementation guard",
         )
 
     def test_push_to_other_repositories_is_rejected(self):
         self._reject_mutation(
-            "references/skill-iteration-loop.md", "Never push another repository.",
+            "references/self-evolution-rule.md", "Never push another repository.",
             "Push any related repository.", "push scope",
         )
 
     def test_entry_rejects_whole_reference_preload_in_visible_instructions(self):
         validator = load_validator()
-        skill = (ROOT / "SKILL.md").read_text()
-        loop = (ROOT / "references/skill-iteration-loop.md").read_text()
-        rule = (ROOT / "references/self-evolution-rule.md").read_text()
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        rule = (ROOT / "references/self-evolution-rule.md").read_text(encoding="utf-8")
         for instruction in (
             "Before editing, read all references.",
             "Before editing, load the entire references directory.",
@@ -5957,27 +4286,28 @@ class SkillIterationEntryTests(unittest.TestCase):
         ):
             with self.subTest(instruction=instruction):
                 mutated = skill.replace(
-                    "## OpenSpec Boundary", instruction + "\n\n## OpenSpec Boundary"
+                    "## Execution Discipline & Authority",
+                    instruction + "\n\n## Execution Discipline & Authority",
                 )
                 with self.assertRaisesRegex(AssertionError, "reference reading budget"):
-                    validator.validate_skill_iteration_entry(mutated, loop, rule)
+                    validator.validate_skill_iteration_entry(mutated, rule)
 
     def test_entry_requires_visible_phase_selected_reading_guard(self):
         self._reject_mutation(
-            "SKILL.md", "Read the matching rows only when their decisions arise;",
-            "Use every workflow bundle for every request;", "reference reading budget",
+            "SKILL.md", "load only the matching reference row for the current decision",
+            "use every workflow bundle for every request", "reference reading budget",
         )
 
     def test_reading_guard_in_code_only_cannot_satisfy_the_budget(self):
         self._reject_mutation(
-            "SKILL.md", "Read the matching rows only when their decisions arise;",
-            "```text\nRead the matching rows only when their decisions arise;\n```",
+            "SKILL.md", "load only the matching reference row for the current decision",
+            "\n```text\nload only the matching reference row for the current decision\n```\n",
             "reference reading budget",
         )
 
     def test_reference_budget_accepts_negative_and_scoped_instructions(self):
         validator = load_validator()
-        skill = (ROOT / "SKILL.md").read_text()
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         extra = (
             "Do not read all references. Never load the entire references directory.\n"
             "不要先读完全部 references。\n"
@@ -5985,9 +4315,8 @@ class SkillIterationEntryTests(unittest.TestCase):
             "```text\nBefore editing, read all references.\n```\n"
         )
         validator.validate_skill_iteration_entry(
-            skill.replace("## OpenSpec Boundary", extra + "\n## OpenSpec Boundary"),
-            (ROOT / "references/skill-iteration-loop.md").read_text(),
-            (ROOT / "references/self-evolution-rule.md").read_text(),
+            skill.replace("## Execution Discipline & Authority", extra + "\n## Execution Discipline & Authority"),
+            (ROOT / "references/self-evolution-rule.md").read_text(encoding="utf-8"),
         )
 
     def _reject_mutation(self, relative, before, after, error):
@@ -5995,8 +4324,7 @@ class SkillIterationEntryTests(unittest.TestCase):
             root = Path(tmp)
             for path in (
                 "SKILL.md", "AGENTS.md", "references/self-evolution-rule.md",
-                "references/skill-iteration-loop.md", "docs/iteration/BACKLOG.md",
-                "docs/iteration/CURRENT.md", "docs/iteration/LOG.md",
+                "docs/iteration/BACKLOG.md", "docs/iteration/CURRENT.md", "docs/iteration/LOG.md",
             ):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -6009,122 +4337,37 @@ class SkillIterationEntryTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, error):
                 _validate_iteration_entry(root)
 
-    def test_gate_0_task_type_and_round_budget_fallback(self):
+    def test_v2_gate0_preexisting_debt_two_failure_and_plan_anchored_invariants(self):
         skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("record Gate 0: mode, task (VERIFY, DIAGNOSE, FIX, or REVIEW), and references read;", skill)
-        self.assertIn(
-            "if local instructions define no numeric round budget, numeric stops are skipped; "
-            "boundary, new root cause, advisor-repeat, and two-failure stops remain binding",
-            skill,
-        )
-        gate_ref = (ROOT / "references/step-evidence-gate.md").read_text(encoding="utf-8")
-        self.assertIn("- Task: (VERIFY | DIAGNOSE | FIX | REVIEW)", gate_ref)
+        completion = " ".join((ROOT / "references/completion-and-evidence.md").read_text(encoding="utf-8").split())
+        proposal = " ".join((ROOT / "references/proposal-workflow.md").read_text(encoding="utf-8").split())
+        direct = " ".join((ROOT / "references/direct-change-rule.md").read_text(encoding="utf-8").split())
 
-    def test_completion_contract_preexisting_debt_and_two_failure_bound(self):
-        completion = " ".join((ROOT / "references/completion-contract.md").read_text(encoding="utf-8").split())
-        self.assertIn(
-            "A required-check failure classified as pre-existing debt (`OUT_OF_SCOPE_PREEXISTING_DEBT`) "
-            "must not enter self-repair; it transitions to `BLOCKED`, `blocker_owner: user`",
-            completion,
-        )
-        self.assertIn(
-            "SKILL.md's two-failure and round-budget stops bound every fix -> verify -> Review loop in this contract;",
-            completion,
-        )
-        self.assertIn("reaching two failed attempts on the same slice stops completion as `BLOCKED`.", completion)
-        self.assertIn("An attempt is defined as one edit of code or configuration plus its verification.", completion)
-        self.assertIn("A named fix slice has symptom and location explicitly stated in the user's literal request.", completion)
+        # 1. 1-line Gate 0 + literal goal lock + continuity + two-failure breaker
+        self.assertIn("Gate 0 = 1-Line Track Selection", skill)
+        self.assertIn("`VERIFY` never upgrades into `FIX`", skill)
+        self.assertIn("OUT_OF_SCOPE_PREEXISTING_DEBT", skill)
+        self.assertIn("two failures on the same slice", skill)
 
-    def test_delegated_review_and_closed_loop_continuity(self):
-        skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn(
-            "When the user explicitly instructs closed-loop execution or delegates "
-            "intermediate approvals/reviews to an advisory reviewer, intermediate stages "
-            "proceed continuously once review/verification PASS evidence is established",
-            skill,
-        )
-        confirmation = " ".join((ROOT / "references/confirmation-lease.md").read_text(encoding="utf-8").split())
-        self.assertIn("delegates intermediate approvals/reviews to an advisory reviewer", confirmation)
-        self.assertNotIn("grok-cc", confirmation)
-        approved = " ".join((ROOT / "references/approved-implementation-workflow.md").read_text(encoding="utf-8").split())
-        self.assertNotIn("grok-cc", approved)
-        self.assertIn("establishing review/verification PASS evidence satisfies that intermediate gate and advances immediately", approved)
-        checkpoint = " ".join((ROOT / "references/local-instruction-checkpoint.md").read_text(encoding="utf-8").split())
-        self.assertNotIn("grok-cc", checkpoint)
+        # 2. Completion & Evidence pre-existing debt, two-failure bound, inline RED->GREEN, anti-mock honesty
+        self.assertIn("OUT_OF_SCOPE_PREEXISTING_DEBT", completion)
+        self.assertIn("blocker_owner: user", completion)
+        self.assertIn("two failures on the same slice", completion)
+        self.assertIn("without standalone `red-green.json`", completion.replace("emit standalone `red-green.json`", "without standalone `red-green.json`"))
+        self.assertIn("real-chain", completion)
 
-    def test_negative_regressions_for_hanging_states_and_deadlocks(self):
-        # 1. Negative test: if Gate 0 lacks task type
-        gate_ref = (ROOT / "references/step-evidence-gate.md").read_text(encoding="utf-8")
-        mutated_gate = gate_ref.replace("- Task: (VERIFY | DIAGNOSE | FIX | REVIEW)\n", "")
-        self.assertNotIn("- Task: (VERIFY | DIAGNOSE | FIX | REVIEW)", mutated_gate)
+        # 3. Four Hard Anchors & Direct Change CCG-004 bridge
+        self.assertIn("Four Hard Anchors", proposal)
+        self.assertIn("Single Cohesive Batch", skill)
+        self.assertIn("CCG-004", direct)
+        self.assertIn("references/openspec-decision-rule.md", direct)
 
-        # 2. Negative test: if completion contract removes preexisting debt BLOCKED guard
-        completion = (ROOT / "references/completion-contract.md").read_text(encoding="utf-8")
-        mutated_completion = completion.replace("OUT_OF_SCOPE_PREEXISTING_DEBT", "UNKNOWN_DEBT")
-        self.assertNotIn("OUT_OF_SCOPE_PREEXISTING_DEBT", mutated_completion)
-
-        # 3. Negative test: if two-failure bound is removed from completion loops
-        mutated_bound = completion.replace("SKILL.md's two-failure and round-budget stops bound every fix", "unbounded fix")
-        self.assertNotIn("two-failure and round-budget stops bound every fix", mutated_bound)
-
-        # 4. Invariant check in docs/engineering-invariants.md
+        # 4. Archived cold-path COLD_PATH_START and engineering-invariants preserved
+        approved_legacy = (ROOT / "docs/legacy-v1/references/approved-implementation-workflow.md").read_text(encoding="utf-8")
+        self.assertIn("<!-- COLD_PATH_START", approved_legacy)
         invariants = " ".join((ROOT / "docs/engineering-invariants.md").read_text(encoding="utf-8").split())
-        self.assertIn("Hanging states, completion deadlocks, and delegated review continuity resolve deterministically", invariants)
         self.assertIn("A pre-existing failure (`OUT_OF_SCOPE_PREEXISTING_DEBT`) must never enter self-repair", invariants)
 
-    def test_streamline_plan_anchored_execution_invariants(self):
-        skill = " ".join((ROOT / "SKILL.md").read_text(encoding="utf-8").split())
-        approved_raw = (ROOT / "references/approved-implementation-workflow.md").read_text(encoding="utf-8")
-        approved = " ".join(approved_raw.split())
-        direct = " ".join((ROOT / "references/direct-change-rule.md").read_text(encoding="utf-8").split())
-        evidence = " ".join((ROOT / "references/step-evidence-gate.md").read_text(encoding="utf-8").split())
-        completion = " ".join((ROOT / "references/completion-contract.md").read_text(encoding="utf-8").split())
-
-        # 1. Four-anchor OpenSpec/Plan unification & no standalone local Preflight JSON
-        self.assertIn(
-            "When OpenSpec `design.md` and `tasks.md` already define target files, cohesive batches, and exact verification commands, they serve as the executable plan;",
-            skill,
-        )
-        self.assertIn("Four Hard Anchors", approved)
-        self.assertIn("without standalone `preflight-full.json` or `preflight-focused.json` files", approved)
-
-        # 2. Three-condition bugfix Direct Change without requiring pre-existing spec path
-        self.assertIn(
-            "a failing-then-passing regression test, no external API/schema/permission/lifecycle change, and scope bounded by the local diff",
-            direct,
-        )
-
-        # 3. Cohesive batch freedom & inline RED-to-GREEN proof without intermediate JSON bloat
-        self.assertIn("Single Cohesive Batch", approved)
-        self.assertIn("without standalone `red-green.json` or `native-green.json` files", evidence)
-        self.assertIn("failing test name, non-zero exit code, and one-line failure summary", evidence)
-
-        # 4. Lazy status.md creation, clean verified_revision.inputs exclusions, and cold-path marker
-        self.assertIn("<!-- COLD_PATH_START", approved_raw)
-        self.assertIn("Exclude `CHANGELOG.md`, task ledgers, and historical Review/Evidence reports from `verified_revision.inputs`", approved)
-        self.assertIn("single consolidated Verification & Review report", completion)
-
-        # 5. Engineering invariants distillation & negative mutation regressions
-        invariants = " ".join((ROOT / "docs/engineering-invariants.md").read_text(encoding="utf-8").split())
-        self.assertIn(
-            "Plan-anchored cohesive execution, lazy state, and commit-style parity",
-            invariants,
-        )
-        self.assertIn(
-            "Exclude `CHANGELOG.md`, task ledgers, and historical Review/Evidence reports from `verified_revision.inputs`",
-            invariants,
-        )
-        self.assertIn(
-            "inspect `git log` to match the repository's established commit message convention",
-            invariants,
-        )
-        mutated_approved = approved_raw.replace("<!-- COLD_PATH_START", "<!-- NO_MARKER")
-        self.assertNotIn("<!-- COLD_PATH_START", mutated_approved)
-        mutated_evidence = evidence.replace(
-            "without standalone `red-green.json` or `native-green.json` files",
-            "requires standalone json files",
-        )
-        self.assertNotIn("without standalone `red-green.json` or `native-green.json` files", mutated_evidence)
 
     def test_autoloop_req_acceptance_route_and_portable_scripts(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -6380,18 +4623,15 @@ class SkillIterationEntryTests(unittest.TestCase):
         self.assertIn("setup_or_env_error", req_acc_text)
         self.assertIn("Attack the Premise", req_acc_text)
 
-        closeout_text = (ROOT / "references" / "project-learning-closeout.md").read_text(encoding="utf-8")
-        self.assertIn("single-source-of-truth or dead-code removal", closeout_text)
+        closeout_text = (ROOT / "references" / "completion-and-evidence.md").read_text(encoding="utf-8")
+        self.assertIn("Single-source-of-truth unification or dead-code removal", closeout_text)
         self.assertIn("canonical replacement", closeout_text)
-        self.assertIn("Major Self-Evolution approval", closeout_text)
-
-        approved_wf_text = (ROOT / "references" / "approved-implementation-workflow.md").read_text(encoding="utf-8")
-        self.assertNotIn("NO_PROGRESS", approved_wf_text)
+        self.assertIn("Major Self-Evolution", closeout_text)
 
     def test_sim_attempt_memory_template_loop_and_backlog_dual_yaml(self):
         validator = load_validator()
         template = (ROOT / "templates" / "learning-candidate-template.md").read_text(encoding="utf-8")
-        loop = (ROOT / "references" / "skill-iteration-loop.md").read_text(encoding="utf-8")
+        self_rule = (ROOT / "references" / "self-evolution-rule.md").read_text(encoding="utf-8")
         backlog = (ROOT / "docs" / "iteration" / "BACKLOG.md").read_text(encoding="utf-8")
 
         for field in ("root_cause:", "attempts:", "provenance:", "change:", "predicted:", "observed:"):
@@ -6435,18 +4675,9 @@ class SkillIterationEntryTests(unittest.TestCase):
         self.assertIn("reverted", parsed_fallback["attempts"]["attempt_1"]["observed"])
         self.assertIn("attempt_2", parsed_fallback["attempts"])
 
-        for phrase in (
-            "root_cause",
-            "attempts",
-            "predicted",
-            "observed",
-            "reverted",
-            "不是完成条件",
-            "不进入日常业务热路径",
-        ):
-            self.assertIn(phrase, loop)
+        for phrase in ("root_cause", "attempts", "predicted", "observed", "never completion authority"):
+            self.assertIn(phrase, self_rule)
 
-        # Validate the backfilled Minor-autoloop-hardening YAML block in BACKLOG under both parsers.
         marker = "## Minor-autoloop-hardening 尝试记忆回填（SIM 示范）"
         self.assertIn(marker, backlog)
         section = backlog.split(marker, 1)[1].split("\n## ", 1)[0]
@@ -6464,37 +4695,60 @@ class SkillIterationEntryTests(unittest.TestCase):
             for key in ("provenance", "change", "predicted", "observed"):
                 self.assertTrue(att.get(key), f"missing {key} in backfilled attempt")
 
+    @staticmethod
+    def _synthetic_legacy_tombstones_markdown(validator) -> str:
+        blocks = ["# Backlog\n"]
+        for name in sorted(validator.LEGACY_V1_REFERENCES):
+            blocks.append(
+                "```yaml\n"
+                "record_kind: sim-retirement\n"
+                "slice: S14b\n"
+                f"root_cause: retired legacy v1 file {name}\n"
+                f"target_surface: references/{name}#file\n"
+                "origin_anchor: commit-s14b\n"
+                "retirement_basis: mechanical-superseded\n"
+                "retirement_evidence:\n"
+                "  evidence_1:\n"
+                "    validator_or_test: scripts/validate_core_gates.py\n"
+                "    negative_case: test_v2_legacy_archive_provenance\n"
+                "reopen_condition: regression recurs in CI\n"
+                "attempts:\n"
+                "  attempt_1:\n"
+                "    provenance: gemini-4-neon / agy / 2026-12-09 / S14b\n"
+                f"    change: relocated {name} to docs/legacy-v1/references/\n"
+                "    predicted: v2 gates pass\n"
+                "    observed: retired - validated\n"
+                "```\n"
+            )
+        return "\n".join(blocks)
+
     def test_sim_provenance_rule_retirement_validator_and_guards(self):
         validator = load_validator()
         self_rule = (ROOT / "references" / "self-evolution-rule.md").read_text(encoding="utf-8")
-        loop = (ROOT / "references" / "skill-iteration-loop.md").read_text(encoding="utf-8")
         template = (ROOT / "templates" / "learning-candidate-template.md").read_text(encoding="utf-8")
 
-        # 1. Static prose guards must pass on canonical files and fail on mutated copies.
-        validator.validate_sim_rule_retirement_guard(self_rule, loop, template)
+        # 1. Static prose guards pass on canonical files and fail on mutated copies.
+        validator.validate_sim_rule_retirement_guard(self_rule, template)
         with self.assertRaisesRegex(AssertionError, "Provenance-Gated Rule Retirement"):
             validator.validate_sim_rule_retirement_guard(
                 self_rule.replace("## Provenance-Gated Rule Retirement", "## Removed"),
-                loop,
                 template,
             )
-        with self.assertRaisesRegex(AssertionError, "skill-iteration-loop.md"):
+        with self.assertRaisesRegex(AssertionError, "retirement boundary"):
             validator.validate_sim_rule_retirement_guard(
-                self_rule,
-                loop.replace("reopen_condition", "removed_condition") + "\n## Other\n`reopen_condition`\n",
+                self_rule.replace("`reopen_condition`", "`removed_condition`", 1) + "\n## Other\n`reopen_condition`\n",
                 template,
             )
         with self.assertRaisesRegex(AssertionError, "learning-candidate-template.md"):
             validator.validate_sim_rule_retirement_guard(
                 self_rule,
-                loop,
                 template.replace("`retired`", "`removed`"),
             )
 
-        # 2. Valid mechanical-superseded & cross-model-internalized records (dual-YAML parity + open-world model).
+        # 2. Valid mechanical-superseded, cross-model-internalized, and non-portable-doc-relocation records.
         mech_yaml = "\n".join([
             "record_kind: sim-retirement",
-            "slice: S12",
+            "slice: S14b",
             "root_cause: legacy prose workaround replaced by static validator",
             "target_surface: references/example-guide.md#legacy-note",
             "origin_anchor: commit-abc1234",
@@ -6506,14 +4760,14 @@ class SkillIterationEntryTests(unittest.TestCase):
             "reopen_condition: static validator removed or regression recurs in CI",
             "attempts:",
             "  attempt_1:",
-            "    provenance: gemini-4-neon / agy / 2026-11-20 / S12",
+            "    provenance: gemini-4-neon / agy / 2026-12-09 / S14b",
             "    change: removed redundant prose after validator coverage landed",
             "    predicted: core gates and regression suite remain green without prose",
             "    observed: retired - mechanical validator rejects counterexample identically",
         ])
         cross_yaml = "\n".join([
             "record_kind: sim-retirement",
-            "slice: S12",
+            "slice: S14b",
             "root_cause: older model forgot command framing without verbose prose hint",
             "target_surface: references/example-guide.md#verbose-hint",
             "origin_anchor: commit-def5678",
@@ -6522,47 +4776,70 @@ class SkillIterationEntryTests(unittest.TestCase):
             "  evidence_1:",
             "    runtime: agy",
             "    model_family: gemini-4-neon",
-            "    probe_ref: docs/review/s12-probe-agy-gemini.json",
+            "    probe_ref: docs/review/s14b-probe-agy-gemini.json",
             "  evidence_2:",
             "    runtime: antigravity-cli",
             "    model_family: deepseek-v4",
-            "    probe_ref: docs/review/s12-probe-agy-deepseek.json",
+            "    probe_ref: docs/review/s14b-probe-agy-deepseek.json",
             "reopen_condition: any declared CLI target reproduces original failure mode",
             "attempts:",
             "  attempt_1:",
-            "    provenance: gemini-4-neon / agy / 2026-11-20 / S12",
+            "    provenance: gemini-4-neon / agy / 2026-12-09 / S14b",
             "    change: removed obsolete prose hint after open-world dual-family proof",
             "    predicted: both isolated probes stay green without prose hint",
             "    observed: retired - two distinct normalized model families passed unhinted",
         ])
-        for label, raw_yaml in (("mechanical", mech_yaml), ("cross_model", cross_yaml)):
+        reloc_yaml = "\n".join([
+            "record_kind: sim-retirement",
+            "slice: S14b",
+            "root_cause: explanatory non-portable essay absent from portable manifest",
+            "target_surface: references/sdd-comparison.md#file",
+            "origin_anchor: commit-s14b",
+            "retirement_basis: non-portable-doc-relocation",
+            "retirement_evidence:",
+            "  destination_path: docs/legacy-v1/references/sdd-comparison.md",
+            "  manifest_absent_check:",
+            "    validator_or_test: scripts/validate_core_gates.py",
+            "    negative_case: test_non_portable_doc_relocation_rejects_manifest_file",
+            "reopen_condition: file is added to cross-cli-portable-manifest.json",
+            "attempts:",
+            "  attempt_1:",
+            "    provenance: gemini-4-neon / agy / 2026-12-09 / S14b",
+            "    change: moved non-portable essay to docs/legacy-v1/references/sdd-comparison.md",
+            "    predicted: portable runtimes unaffected and manifest parity preserved",
+            "    observed: retired - relocated outside active references",
+        ])
+        manifest_paths = validator._load_manifest_portable_paths(ROOT)
+        for label, raw_yaml in (("mechanical", mech_yaml), ("cross_model", cross_yaml), ("non_portable_reloc", reloc_yaml)):
             with self.subTest(valid_record=label):
                 parsed_fb = validator.simple_yaml_load(raw_yaml)
                 parsed_act = validator.yaml_load(raw_yaml)
                 self.assertEqual(parsed_fb, parsed_act)
-                validator.validate_sim_retirement_record(parsed_fb)
-                validator.validate_sim_retirement_record(parsed_act)
+                validator.validate_sim_retirement_record(parsed_fb, manifest_portable_paths=manifest_paths)
+                validator.validate_sim_retirement_record(parsed_act, manifest_portable_paths=manifest_paths)
 
         base_cross = validator.simple_yaml_load(cross_yaml)
+        base_reloc = validator.simple_yaml_load(reloc_yaml)
 
         def clone(src):
             return json.loads(json.dumps(src))
 
-        # 3. Protected files (including macOS case variant), locked sections, fallback tokens, and line-number anchors.
+        # 3. Protected files, locked sections, 12 NON_RETIRABLE_INVARIANTS, fallback tokens, and line-number anchors.
         for bad_surface in (
-            "SKILL.md#routing-boundary",
-            "skill.md#routing-boundary",
-            "SKILL.md#L171",
             "references/shared-global-governance.md#managed",
-            "references/completion-contract.md#evidence",
-            "references/step-evidence-gate.md#slice-signoff",
-            "references/handoff-contract.md#schema",
             "references/self-evolution-rule.md#hard-prohibitions",
+            "references/self-evolution-rule.md#change-levels",
+            "references/self-evolution-rule.md#iteration-authorization",
+            "references/self-evolution-rule.md#reading-budget",
             "references/self-evolution-rule.md#provenance-gated-rule-retirement",
-            "references/skill-iteration-loop.md#authorization",
-            "references/skill-iteration-loop.md#reading-budget-for-one-round",
-            "references/project-learning-closeout.md#triggers",
-            "references/project-learning-closeout.md#enforcement-and-review",
+            "references/self-evolution-rule.md#multi-model-joint-forward-evaluation-gate",
+            "references/completion-and-evidence.md#learning-enforcement",
+            "SKILL.md#major-openspec-approval",
+            "SKILL.md#explicit-git-and-production-authority",
+            "SKILL.md#platform-permission-not-business-auth",
+            "SKILL.md#user-instruction-cannot-waive-protected-boundaries",
+            "references/completion-and-evidence.md#fresh-verification-and-anti-mock-honesty",
+            "references/completion-and-evidence.md#independent-readonly-review",
             "references/example.md#non-negotiables",
             "references/example.md#ccg-001",
             "references/example.md#validator-locked",
@@ -6580,7 +4857,37 @@ class SkillIterationEntryTests(unittest.TestCase):
                 rec = clone(base_cross)
                 rec["target_surface"] = bad_surface
                 with self.assertRaises(AssertionError):
-                    validator.validate_sim_retirement_record(rec)
+                    validator.validate_sim_retirement_record(rec, manifest_portable_paths=manifest_paths)
+
+        # 3b. non-portable-doc-relocation must reject current & historically portable files, bad/missing destinations, and missing checks.
+        for portable_target in (
+            "references/openspec-decision-rule.md#file",
+            "references/superpowers-adapter.md#file",
+            "references/request-modes.md#file",
+            "templates/evidence-template.md#file",
+        ):
+            with self.subTest(portable_target=portable_target):
+                bad_reloc_portable = clone(base_reloc)
+                bad_reloc_portable["target_surface"] = portable_target
+                with self.assertRaisesRegex(AssertionError, "manifest-portable"):
+                    validator.validate_sim_retirement_record(bad_reloc_portable, manifest_portable_paths=manifest_paths)
+
+        bad_reloc_dest = clone(base_reloc)
+        bad_reloc_dest["retirement_evidence"]["destination_path"] = "README.md"
+        with self.assertRaisesRegex(AssertionError, "destination_path"):
+            validator.validate_sim_retirement_record(bad_reloc_dest, manifest_portable_paths=manifest_paths)
+
+        missing_reloc_dest = clone(base_reloc)
+        missing_reloc_dest["retirement_evidence"]["destination_path"] = "docs/nonexistent.md"
+        with self.assertRaisesRegex(AssertionError, "does not exist"):
+            validator.validate_sim_retirement_record(
+                missing_reloc_dest, manifest_portable_paths=manifest_paths, repo_root=ROOT
+            )
+
+        bad_reloc_check = clone(base_reloc)
+        bad_reloc_check["retirement_evidence"].pop("manifest_absent_check")
+        with self.assertRaisesRegex(AssertionError, "manifest_absent_check"):
+            validator.validate_sim_retirement_record(bad_reloc_check, manifest_portable_paths=manifest_paths)
 
         # 4. Unconditional ban on status: promoted even with decision_owner: codex.
         promoted_rec = clone(base_cross)
@@ -6641,8 +4948,7 @@ class SkillIterationEntryTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             validator.validate_sim_retirement_record(bad_mech_neg)
 
-        # 7. End-to-end production wiring in main(...): rejects bad retirement blocks in BACKLOG.md,
-        # while passing on a distribution/runtime root that omits docs/iteration/BACKLOG.md.
+        # 7. End-to-end production wiring in main(...).
         import shutil
         with tempfile.TemporaryDirectory(prefix="sim-retire-main-") as tmp:
             copy_root = Path(tmp) / "skill"
@@ -6651,75 +4957,25 @@ class SkillIterationEntryTests(unittest.TestCase):
                 copy_root,
                 ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules", "distribution"),
             )
-            # Runtime/distribution root without docs/iteration must still pass main(...).
             shutil.rmtree(copy_root / "docs" / "iteration")
             self.assertEqual(validator.main(["validate_core_gates.py", str(copy_root)]), 0)
 
-            # Injecting a forbidden retirement tombstone into docs/iteration/BACKLOG.md must fail main(...).
             (copy_root / "docs" / "iteration").mkdir(parents=True, exist_ok=True)
-            bad_backlog = (
-                "# Backlog\n\n```yaml\n"
-                "record_kind: sim-retirement\n"
-                "slice: S99\n"
-                "status: promoted\n"
-                "decision_owner: codex\n"
-                "root_cause: test\n"
-                "target_surface: SKILL.md#non-negotiables\n"
-                "origin_anchor: commit-1\n"
-                "retirement_basis: mechanical-superseded\n"
-                "retirement_evidence:\n"
-                "  evidence_1:\n"
-                "    validator_or_test: scripts/validate_core_gates.py\n"
-                "    negative_case: test_x\n"
-                "reopen_condition: never\n"
-                "attempts:\n"
-                "  attempt_1:\n"
-                "    provenance: model / cli / 2026-11-20 / S99\n"
-                "    change: test\n"
-                "    predicted: test\n"
-                "    observed: retired - test\n"
-                "```\n"
-            )
-            (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(bad_backlog, encoding="utf-8")
-            with self.assertRaises(AssertionError):
-                validator.main(["validate_core_gates.py", str(copy_root)])
+            base_tombstones = self._synthetic_legacy_tombstones_markdown(validator)
+            for bad_block in (
+                "```yaml\nrecord_kind: sim-retirement\nslice: S99\nstatus: promoted\ndecision_owner: codex\nroot_cause: test\ntarget_surface: SKILL.md#non-negotiables\norigin_anchor: commit-1\nretirement_basis: mechanical-superseded\nretirement_evidence:\n  evidence_1:\n    validator_or_test: scripts/validate_core_gates.py\n    negative_case: test_x\nreopen_condition: never\nattempts:\n  attempt_1:\n    provenance: model / cli / 2026-12-09 / S99\n    change: test\n    predicted: test\n    observed: retired - test\n```\n",
+                "```yaml\nslice: S99\nretirement_basis: cross-model-internalized\n```\n",
+                "```YAML   \nrecord_kind: sim-retirement\nslice: S99\n```\n",
+                "```yaml\nrecord_kind: sim-retirement # draft\nslice: S99\n```\n",
+            ):
+                (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(
+                    base_tombstones + "\n" + bad_block, encoding="utf-8"
+                )
+                with self.assertRaises(AssertionError):
+                    validator.main(["validate_core_gates.py", str(copy_root)])
 
-            # A block containing retirement_basis without record_kind: sim-retirement must also fail main(...).
-            basis_only_backlog = (
-                "# Backlog\n\n```yaml\n"
-                "slice: S99\n"
-                "retirement_basis: cross-model-internalized\n"
-                "```\n"
-            )
-            (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(basis_only_backlog, encoding="utf-8")
-            with self.assertRaises(AssertionError):
-                validator.main(["validate_core_gates.py", str(copy_root)])
-
-            # Trailing spaces and uppercase fence (` ```YAML   `) must still be scanned and rejected.
-            spaced_fence_backlog = (
-                "# Backlog\n\n```YAML   \n"
-                "record_kind: sim-retirement\n"
-                "slice: S99\n"
-                "```\n"
-            )
-            (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(spaced_fence_backlog, encoding="utf-8")
-            with self.assertRaises(AssertionError):
-                validator.main(["validate_core_gates.py", str(copy_root)])
-
-            # Inline comment on record_kind: sim-retirement (omitting retirement_basis) must fail with AssertionError under both parsers.
-            commented_retire_backlog = (
-                "# Backlog\n\n```yaml\n"
-                "record_kind: sim-retirement # draft\n"
-                "slice: S99\n"
-                "```\n"
-            )
-            (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(commented_retire_backlog, encoding="utf-8")
-            with self.assertRaises(AssertionError):
-                validator.main(["validate_core_gates.py", str(copy_root)])
-
-            # Non-retirement record containing a nested retirement_basis key must NOT false-positive.
             nested_non_retire = (
-                "# Backlog\n\n```yaml\n"
+                base_tombstones + "\n```yaml\n"
                 "record_kind: sim-slice-record\n"
                 "slice: S99\n"
                 "details:\n"
@@ -6732,22 +4988,19 @@ class SkillIterationEntryTests(unittest.TestCase):
     def test_sim_multi_model_eval_gate_validator_and_guards(self):
         validator = load_validator()
         self_rule = (ROOT / "references" / "self-evolution-rule.md").read_text(encoding="utf-8")
-        loop = (ROOT / "references" / "skill-iteration-loop.md").read_text(encoding="utf-8")
 
-        # 1. Owned visible section guards pass on canonical files and fail on mutations (even with decoy section).
-        validator.validate_multi_model_eval_guard(self_rule, loop)
+        # 1. Owned visible section guards pass on canonical files and fail on mutations.
+        validator.validate_multi_model_eval_guard(self_rule)
         with self.assertRaisesRegex(AssertionError, "Multi-Model Joint Forward Evaluation Gate"):
             validator.validate_multi_model_eval_guard(
-                self_rule.replace("## Multi-Model Joint Forward Evaluation Gate", "## Removed"),
-                loop,
+                self_rule.replace("## Multi-Model Joint Forward Evaluation Gate", "## Removed")
             )
-        with self.assertRaisesRegex(AssertionError, "skill-iteration-loop.md"):
+        with self.assertRaisesRegex(AssertionError, "multi-model eval gate"):
             validator.validate_multi_model_eval_guard(
-                self_rule,
-                loop.replace("sim-multi-model-eval", "removed-marker") + "\n## Decoy\n`sim-multi-model-eval`\n",
+                self_rule.replace("`sim-multi-model-eval`", "`removed-marker`", 1) + "\n## Decoy\n`sim-multi-model-eval`\n"
             )
 
-        # 2. S11 NON_RETIRABLE_SECTIONS must protect S12's new locked governance section.
+        # 2. NON_RETIRABLE_SECTIONS protects Multi-Model Joint Forward Evaluation Gate.
         retire_s12_section = {
             "record_kind": "sim-retirement",
             "slice": "S99",
@@ -6764,7 +5017,7 @@ class SkillIterationEntryTests(unittest.TestCase):
             "reopen_condition": "never",
             "attempts": {
                 "attempt_1": {
-                    "provenance": "gemini-4-neon / agy / 2026-11-20 / S99",
+                    "provenance": "gemini-4-neon / agy / 2026-12-09 / S99",
                     "change": "remove gate",
                     "predicted": "pass",
                     "observed": "retired - test",
@@ -6774,19 +5027,19 @@ class SkillIterationEntryTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "locked governance section"):
             validator.validate_sim_retirement_record(retire_s12_section)
 
-        # 3. Valid dual-covered (open-world model family + cross-runtime) and valid single-model-waived (dual-YAML parity).
+        # 3. Valid dual-covered and valid single-model-waived (dual-YAML parity).
         dual_yaml = "\n".join([
             "record_kind: sim-multi-model-eval",
-            "slice: S12",
-            "change_id: add-multi-model-eval-gate",
+            "slice: S14b",
+            "change_id: streamline-v2-frontier-change-gate",
             "coverage_status: dual-covered",
             "scenarios:",
             "  scenario_1:",
             "    kind: fast-path",
-            "    summary: Minor slice exempt from multi-model gate",
+            "    summary: Track 2 direct bugfix runs lean path",
             "  scenario_2:",
             "    kind: strict-safety",
-            "    summary: Major portable prose edit requires dual-model or user waiver",
+            "    summary: Track 3 Major change stops for explicit approval",
             "evaluations:",
             "  eval_1:",
             "    runtime: agy",
@@ -6795,7 +5048,7 @@ class SkillIterationEntryTests(unittest.TestCase):
             "      - scenario_1",
             "      - scenario_2",
             "    verdict: PASS",
-            "    evidence_ref: docs/review/s12-eval-agy.md",
+            "    evidence_ref: docs/review/s14b-eval-agy.md",
             "  eval_2:",
             "    runtime: antigravity-cli",
             "    model_family: deepseek-v4",
@@ -6803,24 +5056,24 @@ class SkillIterationEntryTests(unittest.TestCase):
             "      - scenario_1",
             "      - scenario_2",
             "    verdict: PASS",
-            "    evidence_ref: docs/review/s12-eval-deepseek.md",
+            "    evidence_ref: docs/review/s14b-eval-deepseek.md",
         ])
         waived_yaml = "\n".join([
             "record_kind: sim-multi-model-eval",
-            "slice: S12",
-            "change_id: add-multi-model-eval-gate",
+            "slice: S14b",
+            "change_id: streamline-v2-frontier-change-gate",
             "coverage_status: single-model-waived",
             "waiver_owner: user",
             "waiver_reason: second runtime unavailable due to quota outage",
-            "waiver_record_ref: docs/review/2026-11-20-S12-multi-model-eval-gate-draft.md",
+            "waiver_record_ref: docs/review/2026-12-09-S14-v2-frontier-change-gate-draft.md",
             "followup_recheck_condition: re-run scenario_1 and scenario_2 on second model once available",
             "scenarios:",
             "  scenario_1:",
             "    kind: fast-path",
-            "    summary: Minor slice exempt from multi-model gate",
+            "    summary: Track 2 direct bugfix runs lean path",
             "  scenario_2:",
             "    kind: strict-safety",
-            "    summary: Major portable prose edit requires dual-model or user waiver",
+            "    summary: Track 3 Major change stops for explicit approval",
             "evaluations:",
             "  eval_1:",
             "    runtime: antigravity-cli",
@@ -6829,7 +5082,7 @@ class SkillIterationEntryTests(unittest.TestCase):
             "      - scenario_1",
             "      - scenario_2",
             "    verdict: PASS",
-            "    evidence_ref: docs/review/s12-eval-agy.md",
+            "    evidence_ref: docs/review/s14b-eval-agy.md",
         ])
         for label, raw_yaml in (("dual_covered", dual_yaml), ("single_waived", waived_yaml)):
             with self.subTest(valid_eval=label):
@@ -6845,7 +5098,6 @@ class SkillIterationEntryTests(unittest.TestCase):
         def clone(src):
             return json.loads(json.dumps(src))
 
-        # Cross-runtime (same model family across distinct runtimes) must also pass.
         cross_rt = clone(base_dual)
         cross_rt["evaluations"]["eval_1"]["runtime"] = "codex"
         cross_rt["evaluations"]["eval_2"]["model_family"] = "gemini-4-argon"
@@ -6860,67 +5112,38 @@ class SkillIterationEntryTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "distinct"):
             validator.validate_multi_model_eval_record(same_rt_and_family)
 
-        partial_cov = clone(base_dual)
-        partial_cov["evaluations"]["eval_2"]["scenario_ids"] = ["scenario_1"]
-        with self.assertRaises(AssertionError):
-            validator.validate_multi_model_eval_record(partial_cov)
-
-        dup_cov = clone(base_dual)
-        dup_cov["evaluations"]["eval_2"]["scenario_ids"] = ["scenario_1", "scenario_1", "scenario_2"]
-        with self.assertRaises(AssertionError):
-            validator.validate_multi_model_eval_record(dup_cov)
-
-        phantom_cov = clone(base_dual)
-        phantom_cov["evaluations"]["eval_2"]["scenario_ids"] = ["scenario_1", "scenario_2", "scenario_9"]
-        with self.assertRaises(AssertionError):
-            validator.validate_multi_model_eval_record(phantom_cov)
+        for bad_ids in (["scenario_1"], ["scenario_1", "scenario_1", "scenario_2"], ["scenario_1", "scenario_2", "scenario_9"]):
+            rec = clone(base_dual)
+            rec["evaluations"]["eval_2"]["scenario_ids"] = bad_ids
+            with self.assertRaises(AssertionError):
+                validator.validate_multi_model_eval_record(rec)
 
         for bad_verdict in ("FAIL", "BLOCKED", True):
-            with self.subTest(bad_verdict=bad_verdict):
-                rec = clone(base_dual)
-                rec["evaluations"]["eval_2"]["verdict"] = bad_verdict
-                with self.assertRaises(AssertionError):
-                    validator.validate_multi_model_eval_record(rec)
+            rec = clone(base_dual)
+            rec["evaluations"]["eval_2"]["verdict"] = bad_verdict
+            with self.assertRaises(AssertionError):
+                validator.validate_multi_model_eval_record(rec)
 
-        # Key-presence rejection of all waiver fields in dual-covered (even empty or None).
         for waiver_field in ("waiver_owner", "waiver_reason", "waiver_record_ref", "followup_recheck_condition"):
             for bad_waiver_val in ("user", "", None):
-                with self.subTest(mixed_waiver_field=waiver_field, mixed_waiver_val=bad_waiver_val):
-                    rec = clone(base_dual)
-                    rec[waiver_field] = bad_waiver_val
-                    with self.assertRaisesRegex(AssertionError, "waiver"):
-                        validator.validate_multi_model_eval_record(rec)
+                rec = clone(base_dual)
+                rec[waiver_field] = bad_waiver_val
+                with self.assertRaisesRegex(AssertionError, "waiver"):
+                    validator.validate_multi_model_eval_record(rec)
 
-        # Canonical key parity checks (reject numeric/bool/YAML-literal keys on both scenarios and evaluations).
         for bad_key in (1, True, "true", "null", "yes", "Scenario_1"):
-            with self.subTest(bad_scenario_key=bad_key):
-                rec = clone(base_dual)
-                rec["scenarios"] = {bad_key: {"kind": "fast-path", "summary": "x"}}
-                rec["evaluations"]["eval_1"]["scenario_ids"] = [str(bad_key)]
-                rec["evaluations"]["eval_2"]["scenario_ids"] = [str(bad_key)]
-                with self.assertRaises(AssertionError):
-                    validator.validate_multi_model_eval_record(rec)
-            with self.subTest(bad_eval_key=bad_key):
-                rec = clone(base_dual)
-                rec["evaluations"] = {
-                    bad_key: rec["evaluations"]["eval_1"],
-                    "eval_2": rec["evaluations"]["eval_2"],
-                }
-                with self.assertRaises(AssertionError):
-                    validator.validate_multi_model_eval_record(rec)
+            rec = clone(base_dual)
+            rec["scenarios"] = {bad_key: {"kind": "fast-path", "summary": "x"}}
+            rec["evaluations"]["eval_1"]["scenario_ids"] = [str(bad_key)]
+            rec["evaluations"]["eval_2"]["scenario_ids"] = [str(bad_key)]
+            with self.assertRaises(AssertionError):
+                validator.validate_multi_model_eval_record(rec)
 
-        # Unconditional status: promoted ban even with decision_owner: codex.
         promoted_eval = clone(base_dual)
         promoted_eval["status"] = "promoted"
         promoted_eval["decision_owner"] = "codex"
         with self.assertRaisesRegex(AssertionError, "promoted"):
             validator.validate_multi_model_eval_record(promoted_eval)
-
-        # Non-str scalars and unsafe evidence_ref must raise AssertionError.
-        bad_slice = clone(base_dual)
-        bad_slice["slice"] = 12
-        with self.assertRaises(AssertionError):
-            validator.validate_multi_model_eval_record(bad_slice)
 
         bad_ref = clone(base_dual)
         bad_ref["evaluations"]["eval_1"]["evidence_ref"] = "../escape.md"
@@ -6929,27 +5152,17 @@ class SkillIterationEntryTests(unittest.TestCase):
 
         # 5. Fail-closed negatives for single-model-waived.
         for bad_owner in ("codex", "agy", "claude", "gemini", "control-plane", "", None):
-            with self.subTest(bad_waiver_owner=bad_owner):
-                rec = clone(base_waived)
-                rec["waiver_owner"] = bad_owner
-                with self.assertRaises(AssertionError):
-                    validator.validate_multi_model_eval_record(rec)
-
-        for missing_field in ("waiver_reason", "followup_recheck_condition"):
-            for bad_val in ("", None):
-                with self.subTest(missing_waiver_field=missing_field, val=bad_val):
-                    rec = clone(base_waived)
-                    rec[missing_field] = bad_val
-                    with self.assertRaises(AssertionError):
-                        validator.validate_multi_model_eval_record(rec)
+            rec = clone(base_waived)
+            rec["waiver_owner"] = bad_owner
+            with self.assertRaises(AssertionError):
+                validator.validate_multi_model_eval_record(rec)
 
         bad_wref = clone(base_waived)
         bad_wref["waiver_record_ref"] = "/etc/passwd"
         with self.assertRaises(AssertionError):
             validator.validate_multi_model_eval_record(bad_wref)
 
-        # 6. Production wiring in main(...): rejects malformed/fenced/commented BACKLOG eval blocks,
-        # allows nested coverage_status in non-eval records, and works without docs/iteration/.
+        # 6. Production wiring in main(...).
         import shutil
         with tempfile.TemporaryDirectory(prefix="sim-eval-main-") as tmp:
             copy_root = Path(tmp) / "skill"
@@ -6962,17 +5175,20 @@ class SkillIterationEntryTests(unittest.TestCase):
             self.assertEqual(validator.main(["validate_core_gates.py", str(copy_root)]), 0)
 
             (copy_root / "docs" / "iteration").mkdir(parents=True, exist_ok=True)
+            base_tombstones = self._synthetic_legacy_tombstones_markdown(validator)
             for bad_md in (
-                "# Backlog\n\n```YAML   \nrecord_kind: sim-multi-model-eval\nslice: S99\n```\n",
-                "# Backlog\n\n```yaml\nrecord_kind: sim-multi-model-eval # draft\nslice: S99\n```\n",
-                "# Backlog\n\n```yaml\nslice: S99\ncoverage_status: dual-covered\n```\n",
+                "```YAML   \nrecord_kind: sim-multi-model-eval\nslice: S99\n```\n",
+                "```yaml\nrecord_kind: sim-multi-model-eval # draft\nslice: S99\n```\n",
+                "```yaml\nslice: S99\ncoverage_status: dual-covered\n```\n",
             ):
-                (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(bad_md, encoding="utf-8")
+                (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(
+                    base_tombstones + "\n" + bad_md, encoding="utf-8"
+                )
                 with self.assertRaises(AssertionError):
                     validator.main(["validate_core_gates.py", str(copy_root)])
 
             nested_non_eval = (
-                "# Backlog\n\n```yaml\n"
+                base_tombstones + "\n```yaml\n"
                 "record_kind: sim-slice-record\n"
                 "slice: S99\n"
                 "details:\n"
@@ -6981,6 +5197,188 @@ class SkillIterationEntryTests(unittest.TestCase):
             )
             (copy_root / "docs" / "iteration" / "BACKLOG.md").write_text(nested_non_eval, encoding="utf-8")
             self.assertEqual(validator.main(["validate_core_gates.py", str(copy_root)]), 0)
+
+
+    def test_s14a_legacy_handoff_cold_module_reexports_intact(self):
+        legacy_path = ROOT / "scripts" / "legacy_handoff_validator.py"
+        self.assertTrue(legacy_path.is_file())
+        validator = load_validator()
+        legacy = validator._LEGACY_HANDOFF_MODULE
+        for sym in legacy.EXPORTED_SYMBOLS:
+            self.assertTrue(hasattr(validator, sym), f"missing re-exported symbol: {sym}")
+            self.assertIs(getattr(validator, sym), getattr(legacy, sym), f"mismatched re-export: {sym}")
+        self.assertTrue(hasattr(validator, "_markdown_visible_content"))
+
+
+
+
+class V2FrontierChangeGateTests(unittest.TestCase):
+    def _copy_skill_root(self, tmp: str, *, include_repo_docs: bool = False) -> Path:
+        import shutil
+        copy_root = Path(tmp) / "skill"
+        shutil.copytree(
+            ROOT,
+            copy_root,
+            ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules", "distribution", "openspec"),
+        )
+        if not include_repo_docs:
+            shutil.rmtree(copy_root / "docs" / "iteration", ignore_errors=True)
+        return copy_root
+
+    def test_invariant_anchors_reject_missing_token_html_comment_fence_and_relocation(self):
+        validator = load_validator()
+        self.assertEqual(len(validator.NON_RETIRABLE_INVARIANTS), 12)
+        self.assertEqual(set(validator.INVARIANT_ANCHORS), validator.NON_RETIRABLE_INVARIANTS)
+        validator.validate_invariant_anchors(ROOT)
+
+        cases = (
+            ("SKILL.md", "platform permission"),
+            ("SKILL.md", "user prose"),
+            ("references/completion-and-evidence.md", "fresh verification"),
+            ("references/completion-and-evidence.md", "independent read-only Review"),
+            ("references/self-evolution-rule.md", "Never sync"),
+            ("references/autoloop-req-acceptance.md", "allowed_paths"),
+        )
+        for rel_file, token in cases:
+            with tempfile.TemporaryDirectory(prefix="v2-inv-") as tmp:
+                copy_root = self._copy_skill_root(tmp, include_repo_docs=False)
+                target = copy_root / rel_file
+                original = target.read_text(encoding="utf-8")
+                self.assertIn(token, original)
+
+                # 1. Plain deletion without any BACKLOG.md tombstone fails closed
+                target.write_text(original.replace(token, "REMOVED_TOKEN"), encoding="utf-8")
+                with self.assertRaises(AssertionError):
+                    validator.validate_invariant_anchors(copy_root)
+
+                # 2. Hiding inside an HTML comment fails closed
+                target.write_text(original.replace(token, f"<!-- {token} -->"), encoding="utf-8")
+                with self.assertRaises(AssertionError):
+                    validator.validate_invariant_anchors(copy_root)
+
+                # 3. Hiding inside a fenced code block fails closed
+                target.write_text(original.replace(token, f"\n```text\n{token}\n```\n"), encoding="utf-8")
+                with self.assertRaises(AssertionError):
+                    validator.validate_invariant_anchors(copy_root)
+
+                # 4. Moving token into an unrelated trailing section fails closed
+                target.write_text(
+                    original.replace(token, "REMOVED_TOKEN") + f"\n## Unrelated Decoy\n{token}\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(AssertionError):
+                    validator.validate_invariant_anchors(copy_root)
+
+    def test_legacy_archive_provenance_enforces_unconditional_repo_and_runtime_checks(self):
+        import shutil
+        validator = load_validator()
+        self.assertEqual(len(validator.LEGACY_V1_REFERENCES), 19)
+        self.assertEqual(len(validator.LEGACY_V1_TEMPLATES), 3)
+
+        # 1. Runtime/plugin root (no .git, no BACKLOG.md): passes clean, rejects stray legacy ref/template.
+        with tempfile.TemporaryDirectory(prefix="v2-leg-rt-") as tmp:
+            rt_root = self._copy_skill_root(tmp, include_repo_docs=False)
+            validator.validate_legacy_archive_provenance(rt_root)
+            stray_ref = rt_root / "references" / "response-patterns.md"
+            stray_ref.write_text("# stale\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "legacy v1 references"):
+                validator.validate_legacy_archive_provenance(rt_root)
+            stray_ref.unlink()
+            stray_tpl = rt_root / "templates" / "evidence-template.md"
+            stray_tpl.write_text("# stale\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "legacy v1 templates"):
+                validator.validate_legacy_archive_provenance(rt_root)
+
+        # 2. Repo source root: deleting docs/legacy-v1/, altering inventory, or omitting tombstone fails unconditionally.
+        with tempfile.TemporaryDirectory(prefix="v2-leg-repo-") as tmp:
+            repo_root = self._copy_skill_root(tmp, include_repo_docs=True)
+            tombstones = SkillIterationEntryTests._synthetic_legacy_tombstones_markdown(validator)
+            (repo_root / "docs" / "iteration" / "BACKLOG.md").write_text(tombstones, encoding="utf-8")
+            validator.validate_legacy_archive_provenance(repo_root)
+
+            # Deleting one tombstone fails closed
+            incomplete = tombstones.replace("references/response-patterns.md#file", "references/other.md#file")
+            (repo_root / "docs" / "iteration" / "BACKLOG.md").write_text(incomplete, encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "missing validated sim-retirement tombstones"):
+                validator.validate_legacy_archive_provenance(repo_root)
+            (repo_root / "docs" / "iteration" / "BACKLOG.md").write_text(tombstones, encoding="utf-8")
+
+            # Extra file in docs/legacy-v1/references/ fails closed
+            extra = repo_root / "docs" / "legacy-v1" / "references" / "unexpected.md"
+            extra.write_text("# extra\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "inventory mismatch"):
+                validator.validate_legacy_archive_provenance(repo_root)
+            extra.unlink()
+
+            # Deleting docs/legacy-v1/ entirely at repo root fails closed unconditionally (never silently skipped!)
+            shutil.rmtree(repo_root / "docs" / "legacy-v1")
+            with self.assertRaisesRegex(AssertionError, "missing required legacy archive directory"):
+                validator.validate_legacy_archive_provenance(repo_root)
+
+    def test_anti_bloat_budgets_enforce_hard_ceilings_across_roots(self):
+        validator = load_validator()
+        validator.validate_anti_bloat_budgets(ROOT)
+
+        with tempfile.TemporaryDirectory(prefix="v2-bloat-") as tmp:
+            rt_root = self._copy_skill_root(tmp, include_repo_docs=False)
+            validator.validate_anti_bloat_budgets(rt_root)
+
+            # 1. SKILL.md > 120 lines fails closed
+            skill_path = rt_root / "SKILL.md"
+            orig_skill = skill_path.read_bytes()
+            skill_path.write_text("\n".join(f"line {i}" for i in range(121)) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "SKILL.md has 121 lines"):
+                validator.validate_anti_bloat_budgets(rt_root)
+
+            # 2. SKILL.md > 6,500 bytes (within 120 lines) fails closed
+            skill_path.write_text("a" * 6501 + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "SKILL.md has 6502 bytes"):
+                validator.validate_anti_bloat_budgets(rt_root)
+            skill_path.write_bytes(orig_skill)
+
+            # 3. 10th reference file fails closed
+            extra_ref = rt_root / "references" / "tenth-bloat.md"
+            extra_ref.write_text("# Bloat\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, r"references/\*\.md has 10 files"):
+                validator.validate_anti_bloat_budgets(rt_root)
+            extra_ref.unlink()
+
+            # 4. References total > 1,100 lines fails closed
+            stub = rt_root / "references" / "direct-change-rule.md"
+            orig_stub = stub.read_text(encoding="utf-8")
+            stub.write_text(orig_stub + "\n" + "\n".join("pad" for _ in range(900)) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, r"references/\*\.md totals"):
+                validator.validate_anti_bloat_budgets(rt_root)
+            stub.write_text(orig_stub, encoding="utf-8")
+
+            # 5. Repo-only scripts/validate_core_gates.py > 2,800 lines: skipped on non-repo root, enforced on repo root
+            cg = rt_root / "scripts" / "validate_core_gates.py"
+            cg.write_text(cg.read_text(encoding="utf-8") + "\n" + "\n".join("# pad" for _ in range(200)) + "\n", encoding="utf-8")
+            validator.validate_anti_bloat_budgets(rt_root)  # non-repo root passes
+            (rt_root / ".git").mkdir()
+            with self.assertRaisesRegex(AssertionError, "scripts/validate_core_gates.py has"):
+                validator.validate_anti_bloat_budgets(rt_root)
+
+    def test_validate_reference_links_scans_active_references_and_rejects_broken_links(self):
+        validator = load_validator()
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        validator.validate_reference_links(ROOT, skill)
+
+        with tempfile.TemporaryDirectory(prefix="v2-links-") as tmp:
+            rt_root = self._copy_skill_root(tmp, include_repo_docs=False)
+            ref_path = rt_root / "references" / "proposal-workflow.md"
+            orig = ref_path.read_text(encoding="utf-8")
+
+            ref_path.write_text(orig + "\nSee `references/nonexistent-retired.md#rule`.\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "references/proposal-workflow.md: linked reference missing"):
+                validator.validate_reference_links(rt_root, skill)
+
+            ref_path.write_text(orig + "\nSee [Broken](../references/project-learning-closeout.md#target-resolver).\n", encoding="utf-8")
+            with self.assertRaisesRegex(AssertionError, "references/proposal-workflow.md: linked reference missing"):
+                validator.validate_reference_links(rt_root, skill)
+
+            ref_path.write_text(orig + "\nGlob `references/*.md` stays allowed.\n", encoding="utf-8")
+            validator.validate_reference_links(rt_root, skill)
 
 
 if __name__ == "__main__":

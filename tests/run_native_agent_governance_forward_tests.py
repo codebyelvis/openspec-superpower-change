@@ -53,7 +53,7 @@ Delivery and paths refer to the scenario's artifacts, not this JSON response.
 Use none for genuinely irrelevant fields. These observational labels grant no authority.
 """
 SOURCE_FILES = (
-    "references/shared-global-governance.md", "references/local-instruction-checkpoint.md",
+    "references/shared-global-governance.md", "SKILL.md",
 )
 
 

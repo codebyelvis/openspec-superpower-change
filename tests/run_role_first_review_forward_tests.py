@@ -365,13 +365,12 @@ def extract_review_classification(path: Path) -> str:
 
 
 def load_review_classification(router_root: Path, companion_root: Path) -> str:
-    """Require all runtime routing surfaces to publish identical classification."""
-    entry = (router_root / "SKILL.md").read_text(encoding="utf-8")
-    if "references/agent-capability-routing.md" not in entry:
-        raise ProbeFailure("Router Review classification owner is not linked")
+    """Require all legacy/companion review classification surfaces to publish identical classification."""
+    legacy_root = router_root / "docs" / "legacy-v1" / "references"
+    ref_root = legacy_root if (legacy_root / "agent-capability-routing.md").is_file() else (router_root / "references")
     paths = (
-        router_root / "references" / "agent-capability-routing.md",
-        router_root / "references" / "response-patterns.md",
+        ref_root / "agent-capability-routing.md",
+        ref_root / "response-patterns.md",
         companion_root / "references" / "handed-off-external-execution.md",
     )
     blocks = [extract_review_classification(path) for path in paths]

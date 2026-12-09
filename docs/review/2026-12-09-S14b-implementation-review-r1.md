@@ -1,0 +1,46 @@
+# S14b Implementation Review R1 (`gemini-4-carbon-medium`)
+
+- Workspace pre/post SHA-256: `4b227612c7507f74` == `4b227612c7507f74` (zero mutation)
+- Exit code: `0`
+
+### 审查发现（Findings）
+
+1. **`[P1]` `scripts/validate_core_gates.py:2423-2428`、`scripts/validate_core_gates.py:2477-2493`（及生成镜像 `distribution/codex-plugin/skills/openspec-superpower-change/scripts/validate_core_gates.py:2423-2428`）— `non-portable-doc-relocation` 仅检查移除后的当前 Manifest，导致已迁出的便携文件可绕过机械替代与多模型前向评估，且未校验 `destination_path` 真实存在**
+   - **定位**：[validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2161-L2172)、[validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2423-L2428)、[validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2477-L2493)
+   - **触发条件**：
+     1. 将任意原本在便携清册中的文件（如 S14b 已从 `cross-cli-portable-manifest.json` 移除的 15 份 v1 便携参考 `references/superpowers-adapter.md`、`references/request-modes.md` 等，或未来在同一次提交中从清册移除并迁往 `docs/` 的 v2 便携文件）在 `docs/iteration/BACKLOG.md` 中改标为 `retirement_basis: non-portable-doc-relocation`；
+     2. 或在非 `LEGACY_V1_REFERENCES` 的 `non-portable-doc-relocation` 墓碑中填写一个磁盘上并不存在的 `destination_path: docs/nonexistent.md`。
+   - **影响**：
+     1. 因为文件一旦迁出 `references/`，就必须同步从 `references/cross-cli-portable-manifest.json` 移除（否则 `build_codex_plugin.py:85` 与 `validate_distribution.py` 会直接报错），而 `_load_manifest_portable_paths(root)` 只读取**移除后**的当前清册，导致对任何真正迁出的便携文件，`norm_path in manifest_portable_paths` 恒为 `False`。这使 15 份原 v1 便携参考（及未来同提交移除清册的 v2 便携参考）均可借 `non-portable-doc-relocation` 绕过 `mechanical-superseded` 与 S12 `cross-model-internalized` 双模型评估，违背 [design.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/design.md#L30) 与 [spec.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md#L172-L174)“仅限 4 份非清册历史说明文档”的硬约束。
+     2. `_validate_backlog_sim_retirements(root)` 在源仓根目录（`_is_repo_source_root(root)`）未校验 `(root / dest).is_file()`（且 `L2427` 的 `dest.startswith("docs/legacy-v1/") or dest.startswith("docs/")` 前半分支被后半分支完全吞并），允许指向不存在的归档路径而不触发 fail-closed。
+   - **最小修复**：
+     - 在 `scripts/validate_core_gates.py` 中冻结 `NON_PORTABLE_LEGACY_V1_REFERENCES = frozenset({"fablecodex-caveman-review.md", "obsidian-knowledge-base.md", "sdd-comparison.md", "workflow-overview.md"})`（同时锁住原 15 份 v1 便携参考 `LEGACY_V1_REFERENCES - NON_PORTABLE_LEGACY_V1_REFERENCES`、3 份 `LEGACY_V1_TEMPLATES` 以及当前 v2 便携核心文件集合），凡命中清册或历史/当前便携集合的路径一律拒绝 `non-portable-doc-relocation`（抛出含 `"manifest-portable"` 的 `AssertionError`）；
+     - 在 `_is_repo_source_root(root)` 为真时校验 `(root / dest).is_file()`；在 [test_workflow_rules.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/test_workflow_rules.py#L4862-L4877) 补充“已不在当前 v2 清册中的 `references/superpowers-adapter.md#file` 仍禁止使用 `non-portable-doc-relocation`”及“源仓缺失 `destination_path` 实体文件时 fail-closed”的负向单测，并重新生成 `distribution/codex-plugin/`。
+
+2. **`[P2]` `templates/learning-candidate-template.md:38-39`（及 `distribution/codex-plugin/skills/openspec-superpower-change/templates/learning-candidate-template.md:38-39`）+ `scripts/validate_core_gates.py:2209-2213` — 活跃便携模板残留指向已退役 `../references/project-learning-closeout.md#target-resolver` 的死链，且链接校验器存在盲区**
+   - **定位**：[learning-candidate-template.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/templates/learning-candidate-template.md#L38-L39)、[learning-candidate-template.md (plugin)](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/distribution/codex-plugin/skills/openspec-superpower-change/templates/learning-candidate-template.md#L38-L39)、[validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2209-L2213)
+   - **触发条件**：源仓、Codex 插件包、npm/Pi 分发包，或 Step 3.5 执行旧文件隔离（quarantine）后的 `codex` / `pi` / `grok-cli` 运行时按活跃便携模板 `templates/learning-candidate-template.md` 解析 `[Target resolver](../references/project-learning-closeout.md#target-resolver)`；同时 `validate_core_gates.py` 执行 `validate_reference_links(root, skill)` 返回 `0`。
+   - **影响**：`templates/learning-candidate-template.md` 仍在 [cross-cli-portable-manifest.json](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/references/cross-cli-portable-manifest.json#L26) 便携白名单中并被 `validate_core_gates.py:2660` 直接加载，但其相对链接指向已被迁走并在 Step 3.5 从各运行时隔离移除的 `references/project-learning-closeout.md`，形成运行时悬挂死链；而 `validate_reference_links` 仅扫描 `SKILL.md` 内的反引号 `` `references/*.md` ``，漏检活跃 `references/*.md` 与 `templates/*.md` 中的内部引用。
+   - **最小修复**：
+     - 将 `templates/learning-candidate-template.md:38-39` 更新为指向合并后的权威真源 `[Learning Enforcement](../references/completion-and-evidence.md#learning-enforcement)`（同步在 [design.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/design.md#L23-L24) Anchor 1 Allowed Files 补记该模板路径以保持范围契约精确一致）；
+     - 扩展 `validate_reference_links(root, ...)` 覆盖活跃 `root / "references" / "*.md"` 与 `root / "templates" / "*.md"` 中指向 `(?:../)?(?:references|templates)/[^)`\s#]+\.md` 的反引号与 Markdown 相对链接，缺失目标文件即 fail-closed，并重新生成 `distribution/codex-plugin/`。
+
+3. **`[P3]` `openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md:228,238` — `MODIFIED` Delta Spec 将 `coverage_status` 误写为 `coverage_mode`**
+   - **定位**：[spec.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md#L228)、[spec.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md#L238)
+   - **触发条件**：Step 3.6 执行 `openspec archive streamline-v2-frontier-change-gate` 将该 `MODIFIED` 块覆盖回主规范 [openspec/specs/skill-workflow-governance/spec.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/specs/skill-workflow-governance/spec.md#L2090-L2096)。
+   - **影响**：现行主规范、[validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2539) 与 [BACKLOG.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/iteration/BACKLOG.md#L393) 均强制字段名为 `coverage_status`，而 Delta Spec 两处 Scenario 写成了 `coverage_mode: dual-covered` / `coverage_mode: single-model-waived`，归档合并后会产生规范与校验器字段名不一致。
+   - **最小修复**：将两处 `coverage_mode:` 改回 `coverage_status:` 并重跑 `openspec validate streamline-v2-frontier-change-gate --strict`。
+
+---
+
+### 核验范围与已通过项（Verification Scope）
+
+- **Anchor 1 边界与禁改范围**：核验预捕获变更集与源码——禁改文件（`references/shared-global-governance.md`、`scripts/validate_cross_cli_sync.py`、`scripts/{autoloop_ctl,gov_runner,check_commit_text}.py`、`tests/test_autoloop_intent_scope_gates.py` 及 `scripts/validate_core_gates.py` L21–1600 companion 核心区）零触碰；`tests/test_next_action.py:20`、`tests/test_external_grok_control_plane.py:65`、`tests/test_gov_runner_git_capture.py:735-748,1484` 3 份测试 diff 100% 仅更新 `docs/legacy-v1/references/...` 夹具路径，零行为断言篡改。
+- **v2.0 核心正文、防膨胀预算与 `CCG v6` 桥接**：核验 [SKILL.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/SKILL.md#L1-L48)（48 行，三端镜像一致）、[AGENTS.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/AGENTS.md#L16-L46)（4 处旧指针全部对齐）、9 份便携 `references/*.md`（共 420 行 `<= 1,100` 行上限；`direct-change-rule.md` 16 行 `<= 25` 行；`autoloop-req-acceptance.md:72` 已含非 AGY 可复制 Review Prompt 回退；`completion-and-evidence.md` 已定义 `Confirmation Lease`、`Learning Candidate Pipeline`、`Project Learning Closeout` 及 `CCG-001` 从属约束）、[cross-cli-portable-manifest.json](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/references/cross-cli-portable-manifest.json#L1-L60)（`managed_rules.version = 6` 未变）。
+- **核心校验器、前向评估与墓碑清册**：核验 [validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2056-L2738)（12 项 `NON_RETIRABLE_INVARIANTS`、`INVARIANT_ANCHORS` 正向可见 token 抽取、无条件 `LEGACY_V1_REFERENCES/TEMPLATES` 反向校验、预算门禁）、[run_v2_frontier_forward_tests.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/run_v2_frontier_forward_tests.py#L1-L475)（`0o700` 隔离临时目录无仓库泄漏、8 场景 prompt-invisible 判定）、双模型评估证据（`gemini-4-neon-xhigh` 与 `claude-opus-5-5-high` 均 `8/8 PASS` 且文件哈希一致）、[BACKLOG.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/iteration/BACKLOG.md#L387-L860)（1 份 `dual-covered` 评估记录 + 19 份 `10+5+4` 分类墓碑完整）以及 [test_workflow_rules.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/test_workflow_rules.py#L5201-L5348) / [test_cross_cli_sync.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/test_cross_cli_sync.py#L473-L502)。
+
+### 残余风险（Residual Risks）
+
+- 本次为严格只读文件审查（未运行外部 shell），关闭上述 `P1`/`P2`（建议顺带修掉 `P3`）并重跑双解析 `validate_core_gates.py`、`validate_distribution.py`、`openspec validate --strict` 与 `unittest` 后，方可进入聚焦复审（R2）及后续 Step 3.5 三端同步与旧文件隔离。
+
+IMPLEMENTATION_REVIEW_VERDICT: FAIL

@@ -1,0 +1,36 @@
+# S14b Implementation Review R2 — Focused Recheck (`gemini-4-carbon-medium`)
+
+- Workspace pre/post SHA-256: `8abfa49c6bec8c63` == `8abfa49c6bec8c63` (zero mutation)
+- Exit code: `0`
+
+### 审查发现（Findings）
+
+- **新发现阻塞或非阻塞缺陷**：**无**（`0 × P1`、`0 × P2`、`0 × P3`）。
+- R1（[2026-12-09-S14b-implementation-review-r1.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/review/2026-12-09-S14b-implementation-review-r1.md)）全部 3 项发现（`1 × P1`、`1 × P2`、`1 × P3`）均已在 `S14b` 授权边界内闭环：
+
+| R1 项 | 状态 | 实地核验实证 |
+| --- | --- | --- |
+| **`[P1]`** `non-portable-doc-relocation` 便携清册绕过 + `destination_path` 实体校验 | **CLOSED** | 1. [validate_core_gates.py:2091-2106](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2091-L2106) 冻结 `NON_PORTABLE_LEGACY_V1_REFERENCES`（仅 4 份非清册历史文档）、`HISTORICAL_PORTABLE_V1_PATHS`（全部 15 份原 v1 便携 `references/*.md` + 3 份原 v1 `templates/*.md`）与 `V2_PORTABLE_CORE_PATHS`（`skill.md` + 9 份活跃 `references/*.md` + 5 份活跃 `templates/*.md`），并在 [:2456-2458](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2456-L2458) 与运行时 `manifest_portable_paths` 取并集拦截，彻底封堵“先移出清册再标 `non-portable-doc-relocation`”绕过路径。<br>2. [:2462-2465](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2462-L2465) 与 [:2516, 2532](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2516-L2535) 在源仓根强制校验 `dest_path = repo_root / dest` 非符号链接且为真实常规文件（`not dest_path.is_symlink() and dest_path.is_file()`），[BACKLOG.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/iteration/BACKLOG.md#L539-L860) 中 4 份 `non-portable-doc-relocation` 目标均已在 `docs/legacy-v1/references/` 落盘。<br>3. 生成镜像 [distribution/.../validate_core_gates.py:2060-2780](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/distribution/codex-plugin/skills/openspec-superpower-change/scripts/validate_core_gates.py#L2060-L2780) 与源脚本逐行一致，总行数均为 `2,780 <= 2,800`。<br>4. [test_workflow_rules.py:4862-4886](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/test_workflow_rules.py#L4862-L4886) 已覆盖 `references/superpowers-adapter.md#file`、`references/request-modes.md#file`、`templates/evidence-template.md#file` 及缺失路径 `docs/nonexistent.md` 的负向断言。 |
+| **`[P2]`** `validate_reference_links` 扫描范围扩展 + `templates/learning-candidate-template.md:39` Anchor 1 边界裁定 | **CLOSED** | 1. [validate_core_gates.py:2225-2241](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2225-L2241) 已通过 `_ACTIVE_LINK_RE` + `_markdown_visible_content` 扫描 `SKILL.md` 与全部 9 份活跃 `references/*.md` 中的反引号及 Markdown 相对链接（跳过 `*`/`<`/`>` 占位符，对缺失具体目标文件直接 fail-closed）；[test_workflow_rules.py:5362-5382](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/test_workflow_rules.py#L5362-L5382) 已补齐反引号死链、`../references/project-learning-closeout.md#target-resolver` Markdown 死链及通配符放行单测，且当前 `SKILL.md` 与 9 份活跃 `references/*.md` 全部内部引用均指向有效存活文件。<br>2. 经核对已批准契约 [design.md:18-48](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/design.md#L18-L48) 与前置提案终审裁定 [2026-12-09-S14-proposal-review-r3.md:43](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/review/2026-12-09-S14-proposal-review-r3.md#L43)，保留 `templates/*.md` 正文编辑明确不属于 `S14b` Anchor 1 Allowed Files，R3 已裁定在 `S14b` 保持 [templates/learning-candidate-template.md:38-39](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/templates/learning-candidate-template.md#L38-L39)（及其 [插件镜像](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/distribution/codex-plugin/skills/openspec-superpower-change/templates/learning-candidate-template.md#L38-L39)）原封不动、留待 `S14c` 随 `CCG v7` 一并收敛，未发生越界 Scope Creep。 |
+| **`[P3]`** Delta Spec `coverage_mode:` 字段名笔误 | **CLOSED** | [openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md:228,238](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md#L228-L239) 两处 Scenario 均已修正为 `coverage_status: dual-covered` 与 `coverage_status: single-model-waived`，与 [validate_core_gates.py:2581-2583](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2581-L2583) 完全一致。 |
+
+---
+
+### 审查结论（Verdict）
+
+- **结论**：**`PASS`**（聚焦复审 R2 通过，准予进入 `S14b` Step 3.5 三端同步与可逆旧文件隔离）。
+
+### 核验范围（Verification Scope）
+
+- 全程仅使用只读 `read_file` 核验仓内文件（零外部命令、零文件写操作）：
+  - 审查基线与范围契约：[2026-12-09-S14b-implementation-review-r1.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/review/2026-12-09-S14b-implementation-review-r1.md)、[2026-12-09-S14-proposal-review-r3.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/review/2026-12-09-S14-proposal-review-r3.md)、[design.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/design.md#L1-L80)、[spec.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/openspec/changes/streamline-v2-frontier-change-gate/specs/skill-workflow-governance/spec.md#L210-L245)；
+  - 校验器与分发镜像：[scripts/validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/scripts/validate_core_gates.py#L2060-L2780)、[distribution/.../validate_core_gates.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/distribution/codex-plugin/skills/openspec-superpower-change/scripts/validate_core_gates.py#L2060-L2780)、[cross-cli-portable-manifest.json](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/references/cross-cli-portable-manifest.json)；
+  - 活跃入口、9 份便携参考与保留模板：[SKILL.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/SKILL.md)、全部 9 份 `references/*.md`、[templates/learning-candidate-template.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/templates/learning-candidate-template.md)（含插件镜像）；
+  - 归档实体、墓碑记录与单测：[docs/iteration/BACKLOG.md](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/docs/iteration/BACKLOG.md#L480-L860)、4 份 `docs/legacy-v1/references/*.md` 非便携归档文件、[tests/test_workflow_rules.py](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/tests/test_workflow_rules.py#L4850-L5385)。
+
+### 残余风险（Residual Risks）
+
+1. 按 Anchor 1 与 Proposal Review R3 裁定保留至 `S14c` 处理的 [templates/learning-candidate-template.md:39](file:///Users/elvis/file/develop/opensource/openspec-superpower-change/templates/learning-candidate-template.md#L39) 历史相对链接（及 `templates/tasks-template.md` 中的 v1 术语），需在 `S14c` 提案将 `templates/*.md` 纳入 Allowed Files 时一并更新并扩展 `validate_reference_links` 覆盖 `templates/*.md`。
+2. 本次复审受只读沙箱约束未执行 shell 命令；进入 Step 3.5 前请确保主流程在最新工作树上具备双解析 `validate_core_gates.py`、`validate_distribution.py`、`openspec validate streamline-v2-frontier-change-gate --strict` 及全量 `unittest` 的新鲜绿灯实证。
+
+IMPLEMENTATION_REVIEW_VERDICT: PASS

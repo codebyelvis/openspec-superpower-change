@@ -1,44 +1,40 @@
 # OpenSpec Decision Rule
 
-Create or update an OpenSpec change when the request involves:
+Use this reference to decide Track 3 (OpenSpec Major Gate) vs Track 2 (Direct Change).
 
-- new functionality;
+## OpenSpec Required
+
+Create or update an OpenSpec change (Track 3) whenever the request involves:
+
+- **new functionality**;
 - architecture or pattern changes;
 - behavior-changing performance work;
-- security model changes;
+- **security** or permission model changes;
 - migrations with user-visible or operator-visible impact;
 - public behavior changes;
-- API/schema changes;
+- **API** / **schema** changes;
 - data lifecycle changes;
 - deployment, recovery, or operator-visible behavior changes;
-- broad refactors that alter system boundaries or lifecycle;
-- skill workflow changes.
+- broad refactors altering system boundaries or lifecycle;
+- **skill workflow** governance changes (triggers, routing, required artifacts, transitions, evidence, or completion rules);
 - agent runtime control flow, tool exposure, cache strategy, request routing, skill routing, or workflow lifecycle changes.
 
-## Agent workflow boundary
+"Small", reversible, or low-risk does not waive any protected boundary above.
+`CONTEXT.md` or ad-hoc plans never replace OpenSpec artifacts.
 
-Agent runtime, tool exposure, cache strategy, request routing, skill routing, workflow lifecycle, sandbox/security boundary, and operator-visible behavior changes default to OpenSpec-required or Discovery First. Do not classify them as Direct Change merely because the user reports a bug.
-
-For public/user/operator-visible behavior, OpenSpec may be skipped only when an
-approved existing spec or equivalent project-authoritative contract explicitly
-covers the behavior, Gate 0 records its exact path, and implementation narrowly
-restores that contract without schema, compatibility, or lifecycle changes.
+## Direct Change Exception (Track 2)
 
 Skip OpenSpec only for:
 
-- internal bug fixes restoring intended behavior, or public restoration meeting
-  the approved-contract rule above;
-- small config-only changes without user-visible, operator-visible, security, deployment, recovery, or performance-semantics impact;
+- localized internal bug fixes restoring intended behavior (with a failing-then-passing regression test, no external API/schema/permission/lifecycle change, and scope bounded by the local diff);
+- public/user/operator-visible restoration ONLY when an approved existing spec or project-authoritative contract explicitly covers the behavior, its exact path is recorded in Gate 0, and the fix narrowly restores that contract with zero schema, compatibility, or lifecycle change;
+- low-impact config tweaks without user-visible, operator-visible, security, deployment, recovery, or performance-semantics impact;
 - comments, formatting, or typo fixes;
-- docs-only updates without contract impact;
+- non-contractual docs updates;
 - tests for already-defined behavior.
 
-If unsure and the change may affect architecture, public behavior, system boundaries, data lifecycle, security, performance, deployment, recovery, or operator-visible behavior, choose OpenSpec.
+When uncertain and a protected boundary above may be affected, choose Track 3 (OpenSpec).
 
-If unsure but the change appears localized and only restores already-intended behavior, treats comments/formatting/typos, adds tests for existing behavior, or changes small configuration without user-visible, operator-visible, security, deployment, recovery, or performance-semantics impact, proceed as a direct change and document the assumption.
+## Global Personal Skill Self-Evolution
 
-## Global personal skill self-evolution
-
-For global personal skill edits under a personal runtime skill directory, short-circuit only unrelated business-project OpenSpec recursion. Do not short-circuit user approval, structured backup, self-evolution gate, RED/GREEN forward-test, validation, rollback, or final reporting.
-
-If the skill source itself is being changed inside an OpenSpec-managed product or open-source repository, and the change will be published as that repository's product behavior, require OpenSpec approval.
+For personal runtime skill edits outside an OpenSpec-managed source repo, short-circuit only unrelated business-project OpenSpec recursion; retain user approval, backup, validation, forward-test, and rollback. When changing a skill source inside its OpenSpec-managed repository (`openspec-superpower-change`), Major changes require OpenSpec approval.

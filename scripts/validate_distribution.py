@@ -23,6 +23,7 @@ EXPECTED_PACKAGE_FILES = {
     "SKILL.md",
     "references/",
     "scripts/validate_core_gates.py",
+    "scripts/legacy_handoff_validator.py",
     "scripts/validate_cross_cli_sync.py",
     "templates/",
     "docs/distribution.md",

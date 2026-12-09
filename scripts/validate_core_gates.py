@@ -1611,127 +1611,14 @@ def validate_frontmatter(skill: str) -> None:
         raise AssertionError(f"SKILL.md: frontmatter keys must be name, description only; got {keys}")
 
 
-def probe_transition_candidate(before: dict, next_state: str) -> dict | None:
-    """Return a valid post-transition contract using validate_transition as sole authority."""
-    if next_state not in ALLOWED_TRANSITIONS.get(before.get("lifecycle_state"), set()):
-        return None
-    report_choices = (
-        (before["attempt_report_artifact"], None)
-        if before["attempt_report_artifact"] is not None
-        else (None, {"path": "docs/review/probe-report.md", "sha256": "a" * 64})
-    )
-    for target_tuple in sorted(STATE_TUPLES[next_state]):
-        for candidate_batch in (before["current_batch"], before["current_batch"] + 1):
-            for candidate_attempt in (1, before["attempt"], before["attempt"] + 1):
-                for report_ref in report_choices:
-                    after = dict(before)
-                    after.update({
-                        "lifecycle_state": next_state,
-                        "contract_revision": before["contract_revision"] + 1,
-                        "current_batch": candidate_batch,
-                        "attempt": candidate_attempt,
-                        "last_review_result": target_tuple[0],
-                        "final_verification": target_tuple[1],
-                        "final_review_result": target_tuple[2],
-                        "next_owner": sorted(EXPECTED_OWNERS[next_state])[0],
-                        "attempt_report_artifact": report_ref,
-                        "last_review_artifact": (
-                            None
-                            if target_tuple[0] == "not-run"
-                            else (
-                                before["last_review_artifact"]
-                                or {"path": "docs/review/probe-review.md", "sha256": "b" * 64}
-                            )
-                        ),
-                        "final_verification_artifact": (
-                            None
-                            if target_tuple[1] == "pending"
-                            else (
-                                before["final_verification_artifact"]
-                                or {"path": "docs/review/probe-verify.md", "sha256": "c" * 64}
-                            )
-                        ),
-                        "final_review_artifact": (
-                            None
-                            if target_tuple[2] == "pending"
-                            else (
-                                before["final_review_artifact"]
-                                or {"path": "docs/review/probe-final-review.md", "sha256": "d" * 64}
-                            )
-                        ),
-                    })
-                    if next_state == "blocked":
-                        after.update({
-                            "blocked_reason": "probe",
-                            "blocker_owner": "openspec-superpower-change",
-                            "resume_condition": "probe",
-                        })
-                    else:
-                        after.update({
-                            "blocked_reason": None,
-                            "blocker_owner": "none",
-                            "resume_condition": None,
-                        })
-                    try:
-                        validate_transition(before, after, "probe")
-                        return after
-                    except AssertionError:
-                        continue
-    return None
-
-
-GOVERNED_CAVEMAN_LITE_PROFILE_OBLIGATIONS = (
-    "governed-caveman-lite",
-    "OpenSpec 精简模式：<任务>",
-    "send `OpenSpec 精简模式` before the task",
-    "OpenSpec 正常模式",
-    "concise professional full sentences",
-    "current conversation",
-    "until disabled or the conversation ends",
-    "A new conversation starts in normal output mode",
-    "no account, repository, or runtime preference",
-    "latest explicit OpenSpec mode command",
-    "even after a prior Caveman-style instruction",
-    "presentation state only",
-    "never invokes or delegates to a separate `caveman` skill",
-    "works when one is unavailable",
-    "does not activate by default",
-    "routing, approval, evidence, Review, verification, completion, Git, or publication authority",
-)
-GOVERNED_CAVEMAN_LITE_PROTECTED_OBLIGATIONS = (
-    "Gate 0",
-    "OpenSpec artifacts",
-    "Superpowers implementation plans",
-    "Handoff/evidence artifacts",
-    "canonical state transitions",
-    "PASS/FAIL/BLOCKED",
-    "final verification",
-    "final Review",
-    "critical commands",
-    "rollback instructions",
-    "security warnings",
-    "destructive confirmations",
-    "sensitive-data handling",
-    "every required field and ordering constraint",
-)
-GOVERNED_CAVEMAN_LITE_SKILL_OBLIGATIONS = (
-    "governed-caveman-lite", "OpenSpec 精简模式", "OpenSpec 正常模式",
-    "references/response-patterns.md", "no new mode is introduced",
-)
-GOVERNED_CAVEMAN_LITE_RESPONSE_OBLIGATIONS = (
-    GOVERNED_CAVEMAN_LITE_PROFILE_OBLIGATIONS
-    + ("mandatory governance-step or approval field",)
-    + GOVERNED_CAVEMAN_LITE_PROTECTED_OBLIGATIONS
-)
-LEGACY_REQUEST_SCOPED_BREVITY_OBLIGATIONS = (
-    "少 token/更短/更精简/像 caveman 说",
-    "caveman 风格摘要",
-    "request-scoped compression",
-    "current request",
-    "does not activate or persist `governed-caveman-lite`",
-    "Only `OpenSpec 精简模式` activates the named conversation profile",
-    "same protected-surface rules",
-)
+def _load_legacy_handoff_validator():
+    path = Path(__file__).resolve().with_name("legacy_handoff_validator.py")
+    spec = importlib.util.spec_from_file_location("_osc_legacy_handoff_validator", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load legacy handoff validator module: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _governed_yaml_scalar(value: str) -> str:
@@ -2166,41 +2053,162 @@ def _markdown_visible_content(text: str) -> str:
     return "\n".join(visible_lines)
 
 
-def validate_governed_caveman_lite(
-    skill: str,
-    response_patterns: str,
-    readme: str | None = None,
-    readme_cn: str | None = None,
-) -> None:
-    frontmatter_match = re.match(
-        r"\A---\r?\n(?P<frontmatter>.*?)\r?\n---(?:\r?\n|\Z)",
-        skill,
-        flags=re.DOTALL,
-    )
-    if frontmatter_match is None:
-        raise AssertionError(
-            "SKILL.md governed Caveman Lite frontmatter: "
-            "missing YAML frontmatter"
-        )
+SKILL_MD_MAX_LINES, SKILL_MD_MAX_BYTES = 120, 6500
+PORTABLE_REFS_MAX_FILES, PORTABLE_REFS_MAX_LINES = 9, 1100
+DIRECT_CHANGE_STUB_MAX_LINES, CORE_GATES_MAX_LINES = 25, 2800
+
+NON_RETIRABLE_INVARIANTS = frozenset({
+    "major-openspec-approval", "explicit-git-and-production-authority",
+    "platform-permission-not-business-auth", "user-instruction-cannot-waive-protected-boundaries",
+    "fresh-verification-and-anti-mock-honesty", "independent-readonly-review",
+    "autoloop-intent-and-scope-guardrails", "required-runtime-sync-before-completion",
+    "no-sensitive-data-sync", "self-evolution-backup-before-edit",
+    "iteration-push-lease-scope", "provenance-gated-retirement-and-multi-model-eval",
+})
+NON_RETIRABLE_FILES = frozenset({"references/shared-global-governance.md"})
+NON_RETIRABLE_SECTIONS = frozenset({
+    "references/self-evolution-rule.md#hard-prohibitions",
+    "references/self-evolution-rule.md#change-levels",
+    "references/self-evolution-rule.md#iteration-authorization",
+    "references/self-evolution-rule.md#reading-budget",
+    "references/self-evolution-rule.md#provenance-gated-rule-retirement",
+    "references/self-evolution-rule.md#multi-model-joint-forward-evaluation-gate",
+    "references/completion-and-evidence.md#learning-enforcement",
+})
+NON_RETIRABLE_SLUG_TOKENS = ("non-negotiables", "ccg-", "validator-locked")
+
+LEGACY_V1_REFERENCES = frozenset({
+    "agent-capability-routing.md", "approved-implementation-workflow.md", "completion-contract.md",
+    "confirmation-lease.md", "fablecodex-caveman-review.md", "handoff-contract.md",
+    "learning-candidate-pipeline.md", "local-instruction-checkpoint.md", "obsidian-knowledge-base.md",
+    "project-learning-closeout.md", "request-modes.md", "response-patterns.md",
+    "resume-context-amendments.md", "sdd-comparison.md", "skill-iteration-loop.md",
+    "step-evidence-gate.md", "superpowers-adapter.md", "sync-checklist.md", "workflow-overview.md",
+})
+LEGACY_V1_TEMPLATES = frozenset({
+    "evidence-template.md", "final-report-template.md", "final-verification-template.md",
+})
+NON_PORTABLE_LEGACY_V1_REFERENCES = frozenset({
+    "fablecodex-caveman-review.md", "obsidian-knowledge-base.md", "sdd-comparison.md", "workflow-overview.md",
+})
+HISTORICAL_PORTABLE_V1_PATHS = frozenset(
+    f"references/{name}" for name in (LEGACY_V1_REFERENCES - NON_PORTABLE_LEGACY_V1_REFERENCES)
+) | frozenset(f"templates/{name}" for name in LEGACY_V1_TEMPLATES)
+V2_PORTABLE_CORE_PATHS = frozenset({
+    "skill.md",
+    "references/autoloop-req-acceptance.md", "references/autoloop-review-hunt.md",
+    "references/completion-and-evidence.md", "references/cross-cli-sync.md",
+    "references/direct-change-rule.md", "references/openspec-decision-rule.md",
+    "references/proposal-workflow.md", "references/self-evolution-rule.md",
+    "references/shared-global-governance.md",
+    "templates/design-template.md", "templates/learning-candidate-template.md",
+    "templates/proposal-template.md", "templates/req-template.md", "templates/tasks-template.md",
+})
+
+INVARIANT_ANCHORS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
+    "major-openspec-approval": (
+        ("SKILL.md", "## Non-Negotiables", ("explicit OpenSpec approval",)),
+        ("references/openspec-decision-rule.md", "## OpenSpec Required", ("new functionality", "API", "schema", "security", "skill workflow")),
+    ),
+    "explicit-git-and-production-authority": (
+        ("SKILL.md", "## Non-Negotiables", ("git add", "git push", "explicit user")),
+        ("references/completion-and-evidence.md", "## Authority", ("production", "destructive", "explicit user authority")),
+    ),
+    "platform-permission-not-business-auth": (
+        ("SKILL.md", "## Non-Negotiables", ("platform permission", "never substitutes", "OpenSpec")),
+    ),
+    "user-instruction-cannot-waive-protected-boundaries": (
+        ("SKILL.md", "## Non-Negotiables", ("user prose", "never waives", "protected boundaries")),
+    ),
+    "fresh-verification-and-anti-mock-honesty": (
+        ("references/completion-and-evidence.md", "## Evidence and Real-Chain Honesty", ("fresh verification", "mock", "real-chain", "never upgrades")),
+    ),
+    "independent-readonly-review": (
+        ("references/completion-and-evidence.md", "## Review and Closure", ("independent read-only Review", "PASS", "cannot self-authorize", "CCG-001")),
+    ),
+    "autoloop-intent-and-scope-guardrails": (
+        ("references/autoloop-req-acceptance.md", "## 2. Explicit `/autoloop` Trigger: Mandatory First-Action Gate & Budget Exemption", ("allowed_paths", "verify_mode", "real-chain")),
+        ("references/autoloop-review-hunt.md", "## Five Conditional Hunt Lenses", ("consumer_symmetry", "durable_safety", "liveness_bounds", "target_counterfactual", "diagnosability_context")),
+    ),
+    "required-runtime-sync-before-completion": (
+        ("SKILL.md", "## Non-Negotiables", ("required runtime", "incomplete")),
+        ("references/cross-cli-sync.md", "## Sync Completion Rule", ("validate_cross_cli_sync.py", "not-applicable")),
+    ),
+    "no-sensitive-data-sync": (
+        ("references/self-evolution-rule.md", "## Hard prohibitions", ("Never sync", "credentials", "tokens")),
+        ("references/cross-cli-sync.md", "## Sync Completion Rule", ("auth", "secrets", "excluded")),
+    ),
+    "self-evolution-backup-before-edit": (
+        ("references/self-evolution-rule.md", "## Hard prohibitions", ("backup", "before", "self-evolution")),
+    ),
+    "iteration-push-lease-scope": (
+        ("references/self-evolution-rule.md", "## Iteration Authorization", ("固定迭代口令", "本仓库一轮 push 的明确批准", "Never push another repository.", "No force-push, history rewriting, or remote branch deletion.", "The command does not approve a Major change-id that does not yet exist.")),
+    ),
+    "provenance-gated-retirement-and-multi-model-eval": (
+        ("references/self-evolution-rule.md", "## Provenance-Gated Rule Retirement", ("Major Self-Evolution", "origin_anchor", "sim-retirement", "reopen_condition", "status: promoted")),
+        ("references/self-evolution-rule.md", "## Multi-Model Joint Forward Evaluation Gate", ("sim-multi-model-eval", "dual-covered", "single-model-waived")),
+    ),
+}
+
+_RUNTIME_ALIASES = {"agy": "antigravity-cli", "antigravity": "antigravity-cli", "grok": "grok-cli"}
+_MODEL_TIER_WORDS = frozenset({"low", "medium", "high", "xhigh", "mini", "flash", "pro", "lite", "max", "reasoning", "carbon", "argon", "neon", "opus", "sonnet", "haiku"})
+_MODEL_VERSION_RE = re.compile(r"^v?\d+(?:\.\d+)*$")
+_LINE_ANCHOR_RE = re.compile(r"^(?:l?\d+(?:-l?\d+)?)$", re.I)
+_MULTI_VALUE_SEP_RE = re.compile(r"[/,;|]|\s")
+_YAML_FENCE_RE = re.compile(r"^[ \t]*```yaml[ \t]*\r?\n(.*?)\r?\n[ \t]*```[ \t]*$", re.S | re.M | re.I)
+_EVAL_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_YAML_RESERVED_KEYS = frozenset({"true", "false", "null", "yes", "no", "on", "off"})
+_CHANGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,80}$")
+_SCENARIO_KINDS = frozenset({"fast-path", "strict-safety", "adversarial"})
+_WAIVER_FIELDS = ("waiver_owner", "waiver_reason", "waiver_record_ref", "followup_recheck_condition")
+
+
+def _is_repo_source_root(root: Path) -> bool:
+    return (root / "docs" / "iteration" / "BACKLOG.md").is_file() or (root / ".git").exists()
+
+
+def _require_nonblank_str(mapping: dict, key: str, label: str) -> str:
+    val = mapping.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise AssertionError(f"{label}: missing non-empty {key}")
+    return val.strip()
+
+
+def _load_manifest_portable_paths(root: Path) -> set[str]:
+    manifest_path = root / "references" / "cross-cli-portable-manifest.json"
+    if not manifest_path.is_file():
+        return set()
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    return {
+        item["path"].strip().lower()
+        for entry in data.get("skills", [])
+        if entry.get("name") == "openspec-superpower-change"
+        for item in entry.get("files", [])
+        if isinstance(item.get("path"), str) and item["path"].strip()
+    }
+
+
+def _iter_backlog_yaml_blocks(root: Path):
+    backlog_path = root / "docs" / "iteration" / "BACKLOG.md"
+    if not backlog_path.is_file():
+        return
+    text = backlog_path.read_text(encoding="utf-8")
+    for idx, match in enumerate(_YAML_FENCE_RE.finditer(text), 1):
+        yield f"docs/iteration/BACKLOG.md YAML block #{idx}", match.group(1)
+
+
+def validate_skill_frontmatter_triggers(skill: str) -> None:
+    """Validate explicit entry triggers and guard against trigger broadening."""
+    fm_match = re.match(r"\A---\r?\n(?P<frontmatter>.*?)\r?\n---(?:\r?\n|\Z)", skill, flags=re.DOTALL)
+    if fm_match is None:
+        raise AssertionError("SKILL.md frontmatter: missing YAML frontmatter")
     try:
-        frontmatter = _load_governed_frontmatter(
-            frontmatter_match.group("frontmatter")
-        )
+        frontmatter = _load_governed_frontmatter(fm_match.group("frontmatter"))
     except Exception as exc:
-        raise AssertionError(
-            "SKILL.md governed Caveman Lite frontmatter: invalid YAML"
-        ) from exc
-    if not isinstance(frontmatter, dict):
-        raise AssertionError(
-            "SKILL.md governed Caveman Lite frontmatter: "
-            "frontmatter must be a mapping"
-        )
-    description = frontmatter.get("description")
-    if not isinstance(description, str):
-        raise AssertionError(
-            "SKILL.md governed Caveman Lite frontmatter: "
-            "description must be a string"
-        )
+        raise AssertionError("SKILL.md frontmatter: invalid YAML") from exc
+    if not isinstance(frontmatter, dict) or not isinstance(frontmatter.get("description"), str):
+        raise AssertionError("SKILL.md frontmatter: description must be a string inside mapping")
+    description = frontmatter["description"]
     for trigger in (
         "Use only when the user explicitly requests OpenSpec",
         "change gating (变更门禁)", "routing (路由)", "迭代优化skill",
@@ -2209,412 +2217,37 @@ def validate_governed_caveman_lite(
         "comments, non-contractual docs, already-authorized same-scope "
         "continuation, or standalone read-only review",
     ):
-        require(
-            description,
-            trigger,
-            "SKILL.md governed Caveman Lite frontmatter",
-        )
-
+        require(description, trigger, "SKILL.md frontmatter triggers")
     if "file/behavior changes" in description:
         raise AssertionError("SKILL.md description: broad file/behavior changes trigger")
 
-    skill_profile, _, _ = _markdown_owned_section(
-        skill,
-        "## Self-Evolution",
-        "SKILL.md governed Caveman Lite",
-    )
-    normalized_skill_profile = " ".join(
-        _markdown_visible_content(skill_profile).split()
-    )
-    for obligation in GOVERNED_CAVEMAN_LITE_SKILL_OBLIGATIONS:
-        require(
-            normalized_skill_profile,
-            obligation,
-            "SKILL.md governed Caveman Lite",
-        )
 
-    _, token_budget_heading_start, token_budget_end = _markdown_owned_section(
-        response_patterns,
-        "## Token budget control",
-        "response-patterns.md governed Caveman Lite parent",
-    )
-    response_profile, response_heading_start, response_profile_end = (
-        _markdown_owned_section(
-            response_patterns,
-            "### Governed Caveman Lite",
-            "response-patterns.md governed Caveman Lite",
-        )
-    )
-    if not (
-        token_budget_heading_start
-        < response_heading_start
-        < response_profile_end
-        <= token_budget_end
-    ):
-        raise AssertionError(
-            "response-patterns.md governed Caveman Lite: "
-            "heading must be owned by ## Token budget control"
-        )
-    normalized_response_profile = " ".join(
-        _markdown_visible_content(response_profile).split()
-    )
-    for obligation in GOVERNED_CAVEMAN_LITE_RESPONSE_OBLIGATIONS:
-        require(
-            normalized_response_profile,
-            obligation,
-            "response-patterns.md governed Caveman Lite",
-        )
-
-    legacy_response, legacy_response_heading_start, legacy_response_end = (
-        _markdown_owned_section(
-            response_patterns,
-            "### Legacy request-scoped brevity",
-            "response-patterns.md legacy request-scoped brevity",
-        )
-    )
-    if not (
-        token_budget_heading_start
-        < legacy_response_heading_start
-        < legacy_response_end
-        <= token_budget_end
-    ):
-        raise AssertionError(
-            "response-patterns.md legacy request-scoped brevity: "
-            "heading must be owned by ## Token budget control"
-        )
-    normalized_legacy_response = " ".join(
-        _markdown_visible_content(legacy_response).split()
-    )
-    for obligation in LEGACY_REQUEST_SCOPED_BREVITY_OBLIGATIONS:
-        require(
-            normalized_legacy_response,
-            obligation,
-            "response-patterns.md legacy request-scoped brevity",
-        )
-
-    if (readme is None) != (readme_cn is None):
-        raise AssertionError(
-            "governed Caveman Lite requires both bilingual READMEs or neither"
-        )
-    if readme is None:
-        return
-
-    for owner, text, heading in (
-        ("README.md", readme, "## Governed Caveman Lite"),
-        ("README_cn.md", readme_cn, "## 治理精简模式"),
-    ):
-        section, _, _ = _markdown_owned_section(
-            text,
-            heading,
-            f"{owner} governed Caveman Lite",
-        )
-        normalized_section = " ".join(
-            _markdown_visible_content(section).split()
-        )
-        for command in ("OpenSpec 精简模式：<任务>", "OpenSpec 正常模式"):
-            require(
-                normalized_section,
-                command,
-                f"{owner} governed Caveman Lite",
-            )
-
-
-def validate_native_agent_consumption(
-    governance: str, checkpoint: str, adapter: str, cross_cli: str, checklist: str,
-) -> None:
-    """Validate each native-consumption obligation only in its owning artifact."""
-    module_spec = importlib.util.spec_from_file_location(
-        "_native_managed_governance", Path(__file__).with_name("validate_cross_cli_sync.py")
-    )
-    module = importlib.util.module_from_spec(module_spec)
-    module_spec.loader.exec_module(module)
-    try:
-        module.validate_managed_rule_semantics(
-            _markdown_visible_content(governance), version=6
-        )
-    except ValueError as exc:
-        raise AssertionError(f"shared-global-governance.md: {exc}") from exc
-
-    section, _, _ = _markdown_owned_section(
-        checkpoint, "## Native agent consumption", "local-instruction-checkpoint.md"
-    )
-    owned = " ".join(_markdown_visible_content(section).split())
-    for obligation in (
-        "active configuration root", "native instruction sources", "discovered skill paths",
-        "Superpowers dependency path and SHA-256", "delivery policy and observed evidence",
-        "A missing private skill directory does not prove missing shared discovery",
-        "does not prove native loading, behavior or authority",
-        "Only the existing bound instance and contract grants control-plane authority",
-        "Claude Code and Cursor are content consumers and advisory reviewers, not schema-6 products",
-        "`claudex` and `claudeg` are Claude Code launchers",
-        "model backends do not change product identity",
-        "Sharing content does not share credentials, sessions, instances or permissions",
-        "form or reuse the applicable reviewed plan before execution",
-        "Resolve its destination from the user's authorized scope, project conventions and existing contract",
-        "A native `docs/design/` default is only a fallback",
-        "cannot relocate or duplicate an already-bound plan or evidence",
-        "requires a newly approved contract, never silent path replacement",
-        "Standalone read-only advisory output defaults to chat",
-        "persistence returns to Router classification",
-        "then respects the user's destination and the native publisher, when that publisher applies",
-        "Saving an advisory does not make it gate-bearing",
-        "bound project-relative attempt artifacts with the assigned real product, instance, role and evidence format",
-        "cannot substitute for each other or rewrite already-bound evidence",
-        "Check publisher applicability before constructing a saved advisory path",
-        "If the required publisher cannot represent the authorized path and format, report the conflict",
-        "Chat advisory, saved advisory and formal attempt evidence retain their separate authority boundaries",
-        "do not bypass its guard or claim publication",
-        "not a fifth portable target",
-        "Native rules, hooks and configuration outside the four managed blocks",
-        "separate exact path/prestate adaptation plan",
-        "appropriate approval, backup, supported mechanism, acceptance and rollback",
-        "Do not retarget the portable manifest or widen a publisher whitelist",
-        "registered compatibility hooks do not prove runtime enforcement",
-        "a selective isolation mechanism must be verified before changing unrelated protections",
-    ):
-        require(owned, obligation, "local-instruction-checkpoint.md native consumption")
-
-    for name, text, heading in (
-        ("superpowers-adapter.md", adapter, "## Native consumption"),
-        ("cross-cli-sync.md", cross_cli, "## Native entry qualification boundary"),
-        ("sync-checklist.md", checklist, "## Native entry qualification boundary"),
-    ):
-        pointer, _, _ = _markdown_owned_section(text, heading, name)
-        normalized = " ".join(_markdown_visible_content(pointer).split())
-        require(normalized, "`references/local-instruction-checkpoint.md`", name)
-    cross_owner, _, _ = _markdown_owned_section(
-        cross_cli, "## Native entry qualification boundary", "cross-cli-sync.md"
-    )
-    require(
-        " ".join(_markdown_visible_content(cross_owner).split()),
-        "native configuration outside managed blocks remains excluded",
-        "cross-cli-sync.md native boundary",
-    )
-
-
-def validate_project_document_ownership(skill: str, closeout: str, template: str) -> None:
-    label = "project-learning-closeout.md document ownership"
-    owner, _, _ = _markdown_owned_section(closeout, "## Project Document Ownership", label)
-    owner = " ".join(_markdown_visible_content(owner).split())
-    for needle in (
-        "Reading ownership alone does not trigger learning promotion",
-        "explicit user/project path contracts first",
-        "Reuse established purpose/domain conventions",
-        "Directory existence alone is not evidence",
-        "With no applicable contract or convention",
-        "Reserve the docs root for index entry points and explicitly contracted files",
-        "equally plausible destinations", "resolved before writes",
-        "docs/engineering-invariants.md", "AGENTS.md", "CONTEXT.md", "CONTEXT-MAP.md",
-        "OpenSpec artifacts", "docs/agent-collab/<change-id>/status.md", "docs/iteration/",
-        "exact path/hash bindings", "owner, authorization, revision and evidence rules",
-        "Creation authority is not blanket migration authority",
-        "inbound/outbound references", "AGENTS navigation", "before any mutation",
-        "destination collision", "bound-project paths", "symlinks", "unresolved links",
-        "Preserve substantive content except necessary link edits",
-        "before/after file inventories, content and link resolution",
-        "unrelated historical documents",
-    ):
-        require(owner, needle, label)
-
-    resolver, _, _ = _markdown_owned_section(closeout, "## Target resolver", label)
-    rows = [line for line in _markdown_visible_content(resolver).splitlines()
-            if line.startswith("| Easy-to-miss implementation or agent operating invariant |")]
-    if len(rows) != 1:
-        raise AssertionError(f"{label}: exactly one engineering resolver row required")
-    target = rows[0].split("|")[2]
-    require(target, "contracted or established guidance under Project Document Ownership", label)
-    require(target, "otherwise `docs/engineering/engineering-invariants.md`", label)
-    if "docs/engineering-invariants.md" in target:
-        raise AssertionError(f"{label}: old root fallback in engineering resolver")
-
-    routing, _, _ = _markdown_owned_section(skill, "## Routing Boundary", "SKILL.md placement pointer")
-    rows = [line for line in _markdown_visible_content(routing).splitlines()
-            if line.startswith("| Create or move ordinary project documents |")]
-    if len(rows) != 1:
-        raise AssertionError("SKILL.md placement pointer: exactly one conditional navigation row required")
-    require(rows[0], "references/project-learning-closeout.md", "SKILL.md placement pointer")
-    require(rows[0], "Project Document Ownership only; placement does not trigger promotion", "SKILL.md placement pointer")
-    if "## Project Document Ownership" in _markdown_visible_content(skill):
-        raise AssertionError("SKILL.md placement pointer: copied ownership policy")
-
-    rules, _, _ = _markdown_owned_section(template, "## Rules", "learning-candidate-template.md resolver pointer")
-    require(_markdown_visible_content(rules),
-            "[Target resolver](../references/project-learning-closeout.md#target-resolver)",
-            "learning-candidate-template.md resolver pointer")
-    if any(path in _markdown_visible_content(template) for path in (
-        "docs/engineering-invariants.md", "docs/engineering/engineering-invariants.md",
-        "## Project Document Ownership",
-    )):
-        raise AssertionError("learning-candidate-template.md: copied ownership/default instead of resolver pointer")
-
-
-def validate_project_learning_gate(
-    skill: str,
-    approved: str,
-    completion: str,
-    learning_closeout: str,
-    learning_template: str,
-) -> None:
-    validate_project_document_ownership(skill, learning_closeout, learning_template)
-    try:
-        frontmatter = skill.split("---", 2)[1]
-    except IndexError as exc:
-        raise AssertionError("SKILL.md: missing frontmatter") from exc
-    normalized_skill = " ".join(skill.split())
-    normalized_approved = " ".join(approved.split())
-    normalized_completion = " ".join(completion.split())
-    normalized_closeout = " ".join(learning_closeout.split())
-    normalized_template = " ".join(learning_template.split())
-
-    description = _load_governed_frontmatter(frontmatter).get("description", "")
-    require(description, "explicitly requests archive/distillation", "SKILL.md frontmatter description")
-    require(normalized_skill, "references/project-learning-closeout.md", "SKILL.md learning pointer")
-
-    require(
-        normalized_skill,
-        "follows `references/completion-contract.md`",
-        "SKILL.md project learning routing",
-    )
-    require(
-        normalized_approved,
-        "`references/completion-contract.md`",
-        "approved-implementation-workflow.md",
-    )
-    for needle in (
-        "run Project Learning Closeout after implementation Review PASS",
-        "before fresh final verification",
-        "OpenSpec reconciliation/archive",
-        "A chat-only summary is not durable promotion",
-    ):
-        require(normalized_completion, needle, "completion-contract.md learning routing")
-
-    for needle in (
-        "Implement -> Verify -> Review PASS",
-        "-> Project Learning Closeout",
-        "-> fresh final verification -> final Review",
-        "-> OpenSpec reconcile/archive and strict validation",
-        "two independent correction or Review signals",
-        "one high-severity security, integrity, data-loss, or false-PASS event",
-        "archive and distill the session",
-        "every confirmed project-local key point",
-        "single low-risk task-local correction",
-        "docs/engineering-invariants.md",
-        "deterministic regression test or validator",
-        "Never persist full chat transcripts",
-        "credentials",
-        "tokens",
-        "customer data",
-        "final completion is `BLOCKED`",
-    ):
-        require(normalized_closeout, needle, "project-learning-closeout.md")
-
-    for needle in (
-        "status: candidate | promoted | rejected | blocked",
-        "event_kind: correction | review-finding | security | integrity | data-loss | false-pass",
-        "scope: task-local | project-local | global",
-        "promotion_trigger: threshold | explicit-archive-distill | high-severity | none",
-        "independent_reproductions:",
-        "independence_rationale:",
-        "target_artifacts:",
-        "mechanical_enforcement: required | infeasible | not-applicable",
-        "mechanical_enforcement_reason:",
-        "verification:",
-        "review_result: pending | pass | fail | blocked",
-        "decision_owner: codex",
-        "decision_provenance:",
-        "do not copy a full conversation or Review transcript",
-        "credentials, tokens, private prompts",
-        "customer data",
-        "deterministic regression test or validator",
-        "prose-only documentation cannot satisfy promotion",
-        "Only the Codex control plane records `promoted`",
-    ):
-        require(normalized_template, needle, "learning-candidate-template.md")
+_ACTIVE_LINK_RE = re.compile(
+    r"(?:`|\()(?:\.\./)?((?:references|templates)/[^`\s\)\]#]+\.md)(?:#[^`\s\)\]]+)?(?:`|\))"
+)
 
 
 def validate_reference_links(root: Path, skill: str) -> None:
-    for link in re.findall(r"`(references/[^`]+\.md)`", skill):
-        if not (root / link).is_file():
-            raise AssertionError(f"SKILL.md: linked reference missing: {link}")
-
-
-def validate_completion_contract(
-    skill: str,
-    completion: str,
-    response_patterns: str,
-    approved: str,
-    evidence: str,
-) -> None:
-    normalized = " ".join(completion.split())
-    for heading in (
-        "## Success", "## Evidence", "## Stop conditions",
-        "## Learning and reconciliation", "## Cross-CLI sync",
-        "## Git and publication authority", "## Residual risk",
-    ):
-        require(completion, heading, "completion-contract.md")
-    for needle in (
-        "fresh final evidence", "final Review PASS",
-        "Project Learning Closeout", "OpenSpec task reconciliation",
-        "strict validation after archive", "every declared required runtime",
-        "explicit user authorization", "FAIL", "BLOCKED",
-        "final_critical", "hashed evidence manifest", "--previous-status",
-        "tests/logs", "sensitive information", "temporary files",
-        "unrelated changes", "superpowers:verification-before-completion",
-        "A chat-only summary is not durable promotion",
-        "Reconcile `tasks.md`", "Update project-required design/closeout documentation",
-    ):
-        require(normalized, needle, "completion-contract.md")
-    require(
-        normalized,
-        "When correction/Review history or an explicit archive and distill "
-        "request calls for learning, run Project Learning Closeout after implementation Review PASS and "
-        "before fresh final verification",
-        "completion-contract.md",
-    )
-    require(
-        normalized,
-        "All mandatory promotion triggers and blocks in "
-        "`references/project-learning-closeout.md` still apply.",
-        "completion-contract.md",
-    )
-    for text, label in (
-        (skill, "SKILL.md"),
-        (response_patterns, "response-patterns.md"),
-        (approved, "approved-implementation-workflow.md"),
-        (evidence, "step-evidence-gate.md"),
-    ):
-        require(text, "references/completion-contract.md", label)
-
-    skill_closure = skill.split("## Implementation And Closure", 1)[1].split(
-        "## Capability And Evidence Profiles", 1
-    )[0]
-    approved_final = approved.split("## Final Completion", 1)[1].split(
-        "## Tiered Authorization And High Review", 1
-    )[0]
-    forbidden_secondary = (
-        (skill_closure, "run Project Learning Closeout", "SKILL.md closure"),
-        (approved_final, "persist fresh `final_critical`", "approved final section"),
-        (approved_final, "--previous-status", "approved final section"),
-        (approved_final, "superpowers:verification-before-completion", "approved final section"),
-        (evidence, "Completion claim allowed", "step-evidence-gate.md"),
-    )
-    for text, needle, label in forbidden_secondary:
-        if needle in text:
-            raise AssertionError(f"{label}: independent completion rule remains: {needle!r}")
-    require(evidence, "whole-task decision is deferred", "step-evidence-gate.md")
+    sources: list[tuple[str, str]] = [("SKILL.md", _markdown_visible_content(skill))]
+    refs_dir = root / "references"
+    if refs_dir.is_dir():
+        for ref_path in sorted(refs_dir.glob("*.md")):
+            sources.append((f"references/{ref_path.name}", _markdown_visible_content(read(ref_path))))
+    for label, text in sources:
+        for rel_path in _ACTIVE_LINK_RE.findall(text):
+            if "*" in rel_path or "<" in rel_path or ">" in rel_path:
+                continue
+            if not (root / rel_path).is_file():
+                raise AssertionError(f"{label}: linked reference missing: {rel_path}")
 
 
 def validate_reference_read_budget(skill: str) -> None:
     """Lint the entry's visible phase-selected reading rule, not model behavior."""
-    routing, _, _ = _markdown_owned_section(
-        skill, "## Routing Boundary", "reference reading budget"
-    )
-    visible_routing = " ".join(_markdown_visible_content(routing).split())
-    require(
-        visible_routing,
-        "Read the matching rows only when their decisions arise;",
-        "reference reading budget",
-    )
+    routing_body = _markdown_owned_section(
+        skill, "## Three-Track Routing (Gate 0 = 1-Line Track Selection)", "reference reading budget"
+    )[0]
+    require(" ".join(_markdown_visible_content(routing_body).split()),
+            "load only the matching reference row for the current decision", "reference reading budget")
     visible = _markdown_visible_content(skill)
     preload = re.compile(
         r"\b(?:read|load|scan|review)\s+(?:the\s+)?(?:all|every|entire|whole)\s+"
@@ -2628,25 +2261,23 @@ def validate_reference_read_budget(skill: str) -> None:
         prefix = visible[max(0, match.start() - 25):match.start()]
         if re.search(r"(?:do not|don't|never|avoid)\s*$|(?:不要|不得|禁止)\s*$", prefix, re.I):
             continue
-        suffix = visible[match.end():]
-        if re.match(r"\s+selected\s+for\s+(?:the\s+)?current\s+phase\b", suffix, re.I):
+        if re.match(r"\s+selected\s+for\s+(?:the\s+)?current\s+phase\b", visible[match.end():], re.I):
             continue
         raise AssertionError("reference reading budget: whole-reference preload instruction")
 
 
-def validate_skill_iteration_entry(skill: str, loop: str, self_rule: str) -> None:
-    """Validate the iteration entry's existing approval and repository scope."""
+def validate_skill_iteration_entry(skill: str, self_rule: str, agents_text: str | None = None) -> None:
+    """Validate the consolidated iteration entry's push lease and repository scope."""
     description = skill.split("---", 2)[1]
-    pointer = "references/skill-iteration-loop.md"
+    pointer = "references/self-evolution-rule.md#iteration-authorization"
     if "迭代优化skill" not in description or pointer not in description:
         raise AssertionError("iteration description route missing")
-    route = "| Skill iteration command | `references/skill-iteration-loop.md`; `references/self-evolution-rule.md` |"
-    if route not in skill:
+    if f"| Skill iteration command | `{pointer}` |" not in skill:
         raise AssertionError("iteration table route missing")
-    authority = re.search(r"## Authorization\n(.*?)(?=\n## |\Z)", loop, re.S)
-    if authority is None:
-        raise AssertionError("iteration authorization missing")
-    rows = [line.strip() for line in authority[1].splitlines() if line.startswith("| ")]
+    visible_authority = _markdown_visible_content(
+        _markdown_owned_section(self_rule, "## Iteration Authorization", "self-evolution-rule.md iteration authorization")[0]
+    )
+    rows = [line.strip() for line in visible_authority.splitlines() if line.startswith("| ")]
     expected = [
         "| Level / approval | Authorized next action |",
         "| Patch / Minor | One slice: edit, validate, local sync, commit and push this repository's current branch. |",
@@ -2656,54 +2287,72 @@ def validate_skill_iteration_entry(skill: str, loop: str, self_rule: str) -> Non
     if rows != expected:
         raise AssertionError("iteration authority or Major implementation guard changed")
     for phrase in (
-        "Never push another repository.",
+        "固定迭代口令", "本仓库一轮 push 的明确批准", "Never push another repository.",
         "No force-push, history rewriting, or remote branch deletion.",
         "The command does not approve a Major change-id that does not yet exist.",
     ):
-        if phrase not in authority[1]:
-            raise AssertionError("iteration push scope or approval guard missing")
-    for phrase in ("固定迭代口令", "本仓库一轮 push 的明确批准"):
-        require(self_rule, phrase, "self-evolution-rule.md iteration lease")
+        if phrase not in visible_authority:
+            raise AssertionError(f"iteration push scope or approval guard missing: {phrase}")
+    if agents_text is not None:
+        require(agents_text, pointer, "AGENTS.md iteration push-lease pointer")
+        if "references/skill-iteration-loop.md" in agents_text:
+            raise AssertionError("AGENTS.md still points to retired references/skill-iteration-loop.md")
     validate_reference_read_budget(skill)
 
 
-NON_RETIRABLE_FILES = frozenset({
-    "skill.md",
-    "references/shared-global-governance.md",
-    "references/completion-contract.md",
-    "references/step-evidence-gate.md",
-    "references/handoff-contract.md",
-    "references/confirmation-lease.md",
-    "references/agent-capability-routing.md",
-    "references/openspec-decision-rule.md",
-})
+def validate_invariant_anchors(root: Path) -> None:
+    """Positively enforce all 12 non-retirable invariants using visible tokens inside owned sections."""
+    if set(INVARIANT_ANCHORS) != NON_RETIRABLE_INVARIANTS:
+        raise AssertionError("INVARIANT_ANCHORS keys must exactly equal NON_RETIRABLE_INVARIANTS")
+    cache: dict[str, str] = {}
+    for invariant_id in sorted(NON_RETIRABLE_INVARIANTS):
+        for rel_file, heading, tokens in INVARIANT_ANCHORS[invariant_id]:
+            text = cache.setdefault(rel_file, read(root / rel_file))
+            label = f"invariant[{invariant_id}] {rel_file} {heading}"
+            visible = " ".join(_markdown_visible_content(_markdown_owned_section(text, heading, label)[0]).split())
+            for token in tokens:
+                require(visible, token, label)
 
-NON_RETIRABLE_SECTIONS = frozenset({
-    "references/self-evolution-rule.md#hard-prohibitions",
-    "references/self-evolution-rule.md#change-levels",
-    "references/self-evolution-rule.md#provenance-gated-rule-retirement",
-    "references/self-evolution-rule.md#multi-model-joint-forward-evaluation-gate",
-    "references/skill-iteration-loop.md#authorization",
-    "references/skill-iteration-loop.md#reading-budget-for-one-round",
-    "references/project-learning-closeout.md#triggers",
-    "references/project-learning-closeout.md#enforcement-and-review",
-})
 
-NON_RETIRABLE_SLUG_TOKENS = ("non-negotiables", "ccg-", "validator-locked")
+def validate_anti_bloat_budgets(root: Path) -> None:
+    """Enforce root-self-contained anti-bloat budgets on SKILL.md, references/*.md, and repo core gates."""
+    skill_bytes = (root / "SKILL.md").read_bytes()
+    skill_lines = skill_bytes.decode("utf-8").splitlines()
+    if len(skill_lines) > SKILL_MD_MAX_LINES:
+        raise AssertionError(f"anti-bloat budget exceeded: SKILL.md has {len(skill_lines)} lines (max {SKILL_MD_MAX_LINES})")
+    if len(skill_bytes) > SKILL_MD_MAX_BYTES:
+        raise AssertionError(f"anti-bloat budget exceeded: SKILL.md has {len(skill_bytes)} bytes (max {SKILL_MD_MAX_BYTES})")
+    refs_dir = root / "references"
+    ref_files = sorted(refs_dir.glob("*.md")) if refs_dir.is_dir() else []
+    if len(ref_files) > PORTABLE_REFS_MAX_FILES:
+        raise AssertionError(f"anti-bloat budget exceeded: references/*.md has {len(ref_files)} files (max {PORTABLE_REFS_MAX_FILES})")
+    total_ref_lines = sum(len(p.read_text(encoding="utf-8").splitlines()) for p in ref_files)
+    if total_ref_lines > PORTABLE_REFS_MAX_LINES:
+        raise AssertionError(f"anti-bloat budget exceeded: references/*.md totals {total_ref_lines} lines (max {PORTABLE_REFS_MAX_LINES})")
+    if _is_repo_source_root(root) and (root / "scripts" / "validate_core_gates.py").is_file():
+        cg_lines = len((root / "scripts" / "validate_core_gates.py").read_text(encoding="utf-8").splitlines())
+        if cg_lines > CORE_GATES_MAX_LINES:
+            raise AssertionError(f"anti-bloat budget exceeded: scripts/validate_core_gates.py has {cg_lines} lines (max {CORE_GATES_MAX_LINES})")
 
-_RUNTIME_ALIASES = {
-    "agy": "antigravity-cli",
-    "antigravity": "antigravity-cli",
-    "grok": "grok-cli",
-}
 
-_MODEL_TIER_WORDS = frozenset({
-    "low", "medium", "high", "xhigh", "mini", "flash", "pro", "lite",
-    "max", "reasoning", "carbon", "argon", "neon", "opus", "sonnet", "haiku",
-})
-_MODEL_VERSION_RE = re.compile(r"^v?\d+(?:\.\d+)*$")
-_LINE_ANCHOR_RE = re.compile(r"^(?:l?\d+(?:-l?\d+)?)$", re.I)
-_MULTI_VALUE_SEP_RE = re.compile(r"[/,;|]|\s")
+def validate_ccg_v6_bridge(root: Path) -> None:
+    """Validate intact CCG v6 managed rule body and thin direct-change-rule.md bridge."""
+    governance = read(root / "references" / "shared-global-governance.md")
+    sync_path = Path(__file__).resolve().with_name("validate_cross_cli_sync.py")
+    spec = importlib.util.spec_from_file_location("_osc_ccg_v6_bridge", sync_path)
+    if spec is None or spec.loader is None:
+        raise AssertionError(f"cannot load validate_cross_cli_sync.py from {sync_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        module.validate_managed_rule_semantics(_markdown_visible_content(governance), version=6)
+    except ValueError as exc:
+        raise AssertionError(f"shared-global-governance.md: {exc}") from exc
+    direct_stub = read(root / "references" / "direct-change-rule.md")
+    if len(direct_stub.splitlines()) > DIRECT_CHANGE_STUB_MAX_LINES:
+        raise AssertionError(f"direct-change-rule.md v6 bridge exceeds {DIRECT_CHANGE_STUB_MAX_LINES} lines")
+    for needle in ("CCG-004", "references/openspec-decision-rule.md"):
+        require(direct_stub, needle, "direct-change-rule.md v6 bridge")
 
 
 def _normalize_relative_path(raw: str, label: str) -> str:
@@ -2725,10 +2374,10 @@ def _normalize_runtime_name(raw: str, label: str) -> str:
         raise AssertionError(f"{label}: runtime must be a non-empty string")
     value = raw.strip()
     if _MULTI_VALUE_SEP_RE.search(value):
-        raise AssertionError(f"{label}: runtime must be a single value without separators")
+        raise AssertionError(f"{label}: runtime must be a single value without separators: {raw!r}")
     norm = re.sub(r"[-_]+", "-", value.lower()).strip("-")
     if not norm:
-        raise AssertionError(f"{label}: runtime normalized to empty")
+        raise AssertionError(f"{label}: runtime normalized to empty: {raw!r}")
     return _RUNTIME_ALIASES.get(norm, norm)
 
 
@@ -2737,45 +2386,47 @@ def _normalize_model_family(raw: str, label: str) -> str:
         raise AssertionError(f"{label}: model_family must be a non-empty string")
     value = raw.strip()
     if _MULTI_VALUE_SEP_RE.search(value):
-        raise AssertionError(f"{label}: model_family must be a single value without separators")
+        raise AssertionError(f"{label}: model_family must be a single value without separators: {raw!r}")
     tokens = [t for t in re.sub(r"_+", "-", value.lower()).split("-") if t]
     while tokens and (tokens[-1] in _MODEL_TIER_WORDS or _MODEL_VERSION_RE.match(tokens[-1])):
         tokens.pop()
     if not tokens:
-        raise AssertionError(f"{label}: model_family has no family stem after stripping tier/version suffixes")
+        raise AssertionError(f"{label}: model_family has no family stem after stripping tier/version suffixes: {raw!r}")
     return "-".join(tokens)
 
 
-def validate_sim_retirement_record(record: dict, label: str = "sim-retirement") -> None:
-    """Validate a dual-YAML SIM rule-retirement tombstone record fail-closed."""
+def validate_sim_retirement_record(
+    record: dict,
+    label: str = "sim-retirement",
+    *,
+    manifest_portable_paths: set[str] | None = None,
+    repo_root: Path | None = None,
+) -> str:
+    """Validate a dual-YAML SIM rule-retirement tombstone record fail-closed and return canonical surface."""
     if not isinstance(record, dict):
         raise AssertionError(f"{label}: retirement record must be a mapping")
     if isinstance(record.get("status"), str) and record["status"].strip().lower() == "promoted":
         raise AssertionError(f"{label}: retirement records must never use status: promoted")
     if record.get("record_kind") != "sim-retirement":
         raise AssertionError(f"{label}: record_kind must be 'sim-retirement'")
-
     for field in ("slice", "root_cause", "target_surface", "origin_anchor", "retirement_basis", "reopen_condition"):
-        val = record.get(field)
-        if not isinstance(val, str) or not val.strip():
-            raise AssertionError(f"{label}: missing non-empty {field}")
+        _require_nonblank_str(record, field, label)
 
     raw_surface = record["target_surface"].strip()
     if raw_surface.count("#") != 1:
         raise AssertionError(f"{label}: target_surface must use <project-relative-path>#<section-slug>")
     raw_path, raw_slug = raw_surface.split("#", 1)
     norm_path = _normalize_relative_path(raw_path, f"{label}.target_surface").lower()
-    if not raw_slug.strip() or _LINE_ANCHOR_RE.match(raw_slug.strip()):
-        raise AssertionError(f"{label}: target_surface must use a section slug, not a line-number anchor")
     norm_slug = re.sub(r"[^a-z0-9]+", "-", raw_slug.strip().lower()).strip("-")
-    if not norm_slug or _LINE_ANCHOR_RE.match(norm_slug):
+    if not raw_slug.strip() or _LINE_ANCHOR_RE.match(raw_slug.strip()) or not norm_slug or _LINE_ANCHOR_RE.match(norm_slug):
         raise AssertionError(f"{label}: target_surface must use a non-empty section slug, not a line-number anchor")
-
     if norm_path in NON_RETIRABLE_FILES:
         raise AssertionError(f"{label}: target_surface references permanently non-retirable file: {norm_path}")
     full_surface = f"{norm_path}#{norm_slug}"
     if full_surface in NON_RETIRABLE_SECTIONS:
         raise AssertionError(f"{label}: target_surface references locked governance section: {full_surface}")
+    if norm_slug in NON_RETIRABLE_INVARIANTS:
+        raise AssertionError(f"{label}: target_surface references locked non-retirable invariant: {norm_slug}")
     if any(tok in norm_slug for tok in NON_RETIRABLE_SLUG_TOKENS):
         raise AssertionError(f"{label}: target_surface references protected governance token: {norm_slug}")
 
@@ -2783,32 +2434,40 @@ def validate_sim_retirement_record(record: dict, label: str = "sim-retirement") 
     evidence = record.get("retirement_evidence")
     if not isinstance(evidence, dict) or not evidence:
         raise AssertionError(f"{label}: retirement_evidence must be a non-empty mapping")
-
     if basis == "mechanical-superseded":
         for ev_key, ev in evidence.items():
             if not isinstance(ev, dict):
                 raise AssertionError(f"{label}.retirement_evidence.{ev_key}: entry must be a mapping")
             _normalize_relative_path(ev.get("validator_or_test", ""), f"{label}.retirement_evidence.{ev_key}.validator_or_test")
-            neg = ev.get("negative_case")
-            if not isinstance(neg, str) or not neg.strip():
-                raise AssertionError(f"{label}.retirement_evidence.{ev_key}: missing non-empty negative_case")
+            _require_nonblank_str(ev, "negative_case", f"{label}.retirement_evidence.{ev_key}")
     elif basis == "cross-model-internalized":
         if len(evidence) < 2:
             raise AssertionError(f"{label}: cross-model-internalized requires at least 2 evidence entries")
-        runtimes = set()
-        families = set()
+        runtimes, families = set(), set()
         for ev_key, ev in evidence.items():
             if not isinstance(ev, dict):
                 raise AssertionError(f"{label}.retirement_evidence.{ev_key}: entry must be a mapping")
             runtimes.add(_normalize_runtime_name(ev.get("runtime", ""), f"{label}.retirement_evidence.{ev_key}"))
             families.add(_normalize_model_family(ev.get("model_family", ""), f"{label}.retirement_evidence.{ev_key}"))
-            probe = ev.get("probe_ref")
-            if not isinstance(probe, str) or not probe.strip():
-                raise AssertionError(f"{label}.retirement_evidence.{ev_key}: missing non-empty probe_ref")
+            _require_nonblank_str(ev, "probe_ref", f"{label}.retirement_evidence.{ev_key}")
         if len(runtimes) < 2 and len(families) < 2:
-            raise AssertionError(
-                f"{label}: cross-model-internalized requires at least 2 distinct normalized runtimes or model families"
-            )
+            raise AssertionError(f"{label}: cross-model-internalized requires at least 2 distinct normalized runtimes or model families")
+    elif basis == "non-portable-doc-relocation":
+        blocked_portable = HISTORICAL_PORTABLE_V1_PATHS | V2_PORTABLE_CORE_PATHS | (manifest_portable_paths or set())
+        if norm_path in blocked_portable:
+            raise AssertionError(f"{label}: non-portable-doc-relocation forbidden for manifest-portable file: {norm_path}")
+        dest = _normalize_relative_path(evidence.get("destination_path", ""), f"{label}.retirement_evidence.destination_path")
+        if not dest.startswith("docs/"):
+            raise AssertionError(f"{label}: destination_path must live under docs/legacy-v1/ or docs/: {dest}")
+        if repo_root is not None:
+            dest_path = repo_root / dest
+            if dest_path.is_symlink() or not dest_path.is_file():
+                raise AssertionError(f"{label}: destination_path does not exist as a regular file: {dest}")
+        check = evidence.get("manifest_absent_check")
+        if not isinstance(check, dict):
+            raise AssertionError(f"{label}: non-portable-doc-relocation requires manifest_absent_check mapping")
+        _normalize_relative_path(check.get("validator_or_test", ""), f"{label}.retirement_evidence.manifest_absent_check.validator_or_test")
+        _require_nonblank_str(check, "negative_case", f"{label}.retirement_evidence.manifest_absent_check")
     else:
         raise AssertionError(f"{label}: unsupported retirement_basis: {basis}")
 
@@ -2820,89 +2479,90 @@ def validate_sim_retirement_record(record: dict, label: str = "sim-retirement") 
         if not isinstance(att, dict):
             raise AssertionError(f"{label}.attempts.{att_key}: attempt must be a mapping")
         for req_k in ("provenance", "change", "predicted", "observed"):
-            val = att.get(req_k)
-            if not isinstance(val, str) or not val.strip():
-                raise AssertionError(f"{label}.attempts.{att_key}: missing non-empty {req_k}")
+            _require_nonblank_str(att, req_k, f"{label}.attempts.{att_key}")
         obs = att["observed"].strip().lower()
-        if obs == "retired" or obs.startswith("retired ") or obs.startswith("retired-") or obs.startswith("retired:"):
+        if obs == "retired" or obs.startswith(("retired ", "retired-", "retired:")):
             has_retired_observed = True
     if not has_retired_observed:
         raise AssertionError(f"{label}: attempts must contain at least one observed entry starting with 'retired'")
+    return full_surface
 
 
-def validate_sim_rule_retirement_guard(self_rule: str, loop: str, template: str) -> None:
+def validate_sim_rule_retirement_guard(self_rule: str, template: str) -> None:
     """Validate provenance-gated rule retirement prose boundaries across owned visible sections."""
-    section, _, _ = _markdown_owned_section(
-        self_rule, "## Provenance-Gated Rule Retirement", "self-evolution-rule.md Provenance-Gated Rule Retirement"
-    )
-    norm_section = " ".join(_markdown_visible_content(section).split())
+    norm_section = " ".join(_markdown_visible_content(
+        _markdown_owned_section(self_rule, "## Provenance-Gated Rule Retirement", "self-evolution-rule.md Provenance-Gated Rule Retirement")[0]
+    ).split())
     for needle in (
-        "Major Self-Evolution",
-        "Non-Negotiables",
-        "CCG-*",
-        "origin_anchor",
-        "mechanical-superseded",
-        "cross-model-internalized",
-        "sim-retirement",
-        "reopen_condition",
-        "status: promoted",
-        "independent Final Review",
+        "Major Self-Evolution", "Non-Negotiables", "CCG-*", "origin_anchor",
+        "mechanical-superseded", "cross-model-internalized", "non-portable-doc-relocation",
+        "sim-retirement", "reopen_condition", "status: promoted", "independent Final Review",
     ):
         require(norm_section, needle, "self-evolution-rule.md Provenance-Gated Rule Retirement")
-
-    loop_section, _, _ = _markdown_owned_section(
-        loop, "## One-round sequence", "skill-iteration-loop.md retirement boundary"
-    )
-    norm_loop = " ".join(_markdown_visible_content(loop_section).split())
+    norm_seq = " ".join(_markdown_visible_content(
+        _markdown_owned_section(self_rule, "## One-round sequence", "self-evolution-rule.md retirement boundary")[0]
+    ).split())
     for needle in ("`retired`", "`reopen_condition`", "Major Self-Evolution"):
-        require(norm_loop, needle, "skill-iteration-loop.md retirement boundary")
-
-    rules, _, _ = _markdown_owned_section(template, "## Rules", "learning-candidate-template.md retirement rule")
-    norm_rules = " ".join(_markdown_visible_content(rules).split())
+        require(norm_seq, needle, "self-evolution-rule.md retirement boundary")
+    norm_rules = " ".join(_markdown_visible_content(
+        _markdown_owned_section(template, "## Rules", "learning-candidate-template.md retirement rule")[0]
+    ).split())
     for needle in ("`reverted`", "`retired`", "non-gating"):
         require(norm_rules, needle, "learning-candidate-template.md retirement rule")
 
 
-def _validate_backlog_sim_retirements(root: Path) -> None:
-    """Validate any SIM retirement YAML tombstones present in docs/iteration/BACKLOG.md."""
-    backlog_path = root / "docs" / "iteration" / "BACKLOG.md"
-    if not backlog_path.is_file():
-        return
-    text = backlog_path.read_text(encoding="utf-8")
-    fence_re = re.compile(r"^[ \t]*```yaml[ \t]*\r?\n(.*?)\r?\n[ \t]*```[ \t]*$", re.S | re.M | re.I)
-    for idx, match in enumerate(fence_re.finditer(text), 1):
-        block = match.group(1)
-        label = f"docs/iteration/BACKLOG.md YAML block #{idx}"
-        raw_looks_like_retirement = bool(
+def _validate_backlog_sim_retirements(root: Path) -> set[str]:
+    manifest_portable = _load_manifest_portable_paths(root)
+    repo_root = root if _is_repo_source_root(root) else None
+    covered: set[str] = set()
+    for label, block in _iter_backlog_yaml_blocks(root):
+        raw_match = bool(
             re.search(r"^record_kind\s*:\s*['\"]?sim-retirement['\"]?(?:\s+#.*|\s*)$", block, re.M)
             or re.search(r"^retirement_basis\s*:", block, re.M)
         )
         try:
             parsed = yaml_load(block)
         except Exception as exc:
-            if raw_looks_like_retirement:
+            if raw_match:
                 raise AssertionError(f"{label}: invalid YAML in retirement record: {exc}") from exc
             continue
-        is_retirement = (
-            isinstance(parsed, dict)
-            and (parsed.get("record_kind") == "sim-retirement" or "retirement_basis" in parsed)
-        )
-        if is_retirement or raw_looks_like_retirement:
-            validate_sim_retirement_record(parsed, label)
+        if raw_match or (isinstance(parsed, dict) and (parsed.get("record_kind") == "sim-retirement" or "retirement_basis" in parsed)):
+            covered.add(
+                validate_sim_retirement_record(
+                    parsed, label, manifest_portable_paths=manifest_portable, repo_root=repo_root
+                )
+            )
+    return covered
 
 
-_EVAL_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-_YAML_RESERVED_KEYS = frozenset({"true", "false", "null", "yes", "no", "on", "off"})
-_CHANGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,80}$")
-_SCENARIO_KINDS = frozenset({"fast-path", "strict-safety", "adversarial"})
-_WAIVER_FIELDS = ("waiver_owner", "waiver_reason", "waiver_record_ref", "followup_recheck_condition")
+def validate_legacy_archive_provenance(root: Path, retired_surfaces: set[str] | None = None) -> None:
+    """Enforce zero legacy contamination across all roots and unconditional archive provenance at repo root."""
+    for subdir, forbidden, kind in (("references", LEGACY_V1_REFERENCES, "references"), ("templates", LEGACY_V1_TEMPLATES, "templates")):
+        target_dir = root / subdir
+        if target_dir.is_dir():
+            present = sorted(p.name for p in target_dir.glob("*.md") if p.name in forbidden)
+            if present:
+                raise AssertionError(f"legacy v1 {kind} must not exist in {target_dir}: {', '.join(present)}")
+    if not _is_repo_source_root(root):
+        return
+    for subdir, expected in (("references", LEGACY_V1_REFERENCES), ("templates", LEGACY_V1_TEMPLATES)):
+        archive_dir = root / "docs" / "legacy-v1" / subdir
+        if not archive_dir.is_dir():
+            raise AssertionError(f"missing required legacy archive directory: {archive_dir}")
+        actual = {p.name for p in archive_dir.glob("*.md")}
+        if actual != expected:
+            raise AssertionError(
+                f"docs/legacy-v1/{subdir} inventory mismatch: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}"
+            )
+    surfaces = _validate_backlog_sim_retirements(root) if retired_surfaces is None else retired_surfaces
+    missing_tombstones = sorted(f"references/{name}#file" for name in LEGACY_V1_REFERENCES if f"references/{name}#file" not in surfaces)
+    if missing_tombstones:
+        raise AssertionError(f"docs/iteration/BACKLOG.md missing validated sim-retirement tombstones for: {', '.join(missing_tombstones)}")
 
 
 def _require_canonical_eval_key(key, label: str) -> str:
     if not isinstance(key, str) or not _EVAL_KEY_RE.match(key) or key in _YAML_RESERVED_KEYS:
-        raise AssertionError(
-            f"{label}: mapping key must be a canonical lowercase identifier (not numeric or YAML literal): {key!r}"
-        )
+        raise AssertionError(f"{label}: mapping key must be a canonical lowercase identifier (not numeric or YAML literal): {key!r}")
     return key
 
 
@@ -2910,22 +2570,17 @@ def validate_multi_model_eval_record(record: dict, label: str = "sim-multi-model
     """Validate a dual-YAML SIM multi-model joint forward evaluation record fail-closed."""
     if not isinstance(record, dict):
         raise AssertionError(f"{label}: multi-model eval record must be a mapping")
-    raw_status = record.get("status")
-    if isinstance(raw_status, str) and raw_status.strip().lower() == "promoted":
+    if isinstance(record.get("status"), str) and record["status"].strip().lower() == "promoted":
         raise AssertionError(f"{label}: multi-model eval records must never use status: promoted")
     if record.get("record_kind") != "sim-multi-model-eval":
         raise AssertionError(f"{label}: record_kind must be 'sim-multi-model-eval'")
-
-    slice_val = record.get("slice")
-    if not isinstance(slice_val, str) or not slice_val.strip():
-        raise AssertionError(f"{label}: missing non-empty string slice")
-    change_id = record.get("change_id")
-    if not isinstance(change_id, str) or not _CHANGE_ID_RE.match(change_id.strip()):
+    _require_nonblank_str(record, "slice", label)
+    change_id = _require_nonblank_str(record, "change_id", label)
+    if not _CHANGE_ID_RE.match(change_id):
         raise AssertionError(f"{label}: invalid change_id: {change_id!r}")
-    coverage_status = record.get("coverage_status")
-    if not isinstance(coverage_status, str) or coverage_status.strip() not in ("dual-covered", "single-model-waived"):
+    coverage_status = _require_nonblank_str(record, "coverage_status", label)
+    if coverage_status not in ("dual-covered", "single-model-waived"):
         raise AssertionError(f"{label}: unsupported coverage_status: {coverage_status!r}")
-    coverage_status = coverage_status.strip()
 
     scenarios = record.get("scenarios")
     if not isinstance(scenarios, dict) or not scenarios:
@@ -2935,19 +2590,16 @@ def validate_multi_model_eval_record(record: dict, label: str = "sim-multi-model
         canon_key = _require_canonical_eval_key(sc_key, f"{label}.scenarios")
         if not isinstance(sc_val, dict):
             raise AssertionError(f"{label}.scenarios.{canon_key}: scenario entry must be a mapping")
-        sc_kind = sc_val.get("kind")
-        if not isinstance(sc_kind, str) or sc_kind.strip() not in _SCENARIO_KINDS:
+        sc_kind = _require_nonblank_str(sc_val, "kind", f"{label}.scenarios.{canon_key}")
+        if sc_kind not in _SCENARIO_KINDS:
             raise AssertionError(f"{label}.scenarios.{canon_key}: invalid scenario kind: {sc_kind!r}")
-        sc_summary = sc_val.get("summary")
-        if not isinstance(sc_summary, str) or not sc_summary.strip():
-            raise AssertionError(f"{label}.scenarios.{canon_key}: missing non-empty summary")
+        _require_nonblank_str(sc_val, "summary", f"{label}.scenarios.{canon_key}")
         declared_scenarios.add(canon_key)
 
     evaluations = record.get("evaluations")
     if not isinstance(evaluations, dict) or not evaluations:
         raise AssertionError(f"{label}: evaluations must be a non-empty mapping")
-    runtimes: set[str] = set()
-    families: set[str] = set()
+    runtimes, families = set(), set()
     for ev_key, ev in evaluations.items():
         canon_ev = _require_canonical_eval_key(ev_key, f"{label}.evaluations")
         if not isinstance(ev, dict):
@@ -2957,669 +2609,61 @@ def validate_multi_model_eval_record(record: dict, label: str = "sim-multi-model
         sc_ids = ev.get("scenario_ids")
         if not isinstance(sc_ids, list) or not sc_ids or not all(isinstance(x, str) and x.strip() for x in sc_ids):
             raise AssertionError(f"{label}.evaluations.{canon_ev}: scenario_ids must be a non-empty list of strings")
-        stripped_ids = [x.strip() for x in sc_ids]
-        if len(stripped_ids) != len(set(stripped_ids)):
+        stripped = [x.strip() for x in sc_ids]
+        if len(stripped) != len(set(stripped)):
             raise AssertionError(f"{label}.evaluations.{canon_ev}: duplicate scenario_ids forbidden")
-        if set(stripped_ids) != declared_scenarios:
-            raise AssertionError(
-                f"{label}.evaluations.{canon_ev}: scenario_ids must exactly match declared scenarios"
-            )
-        verdict = ev.get("verdict")
-        if not isinstance(verdict, str) or verdict.strip() != "PASS":
+        if set(stripped) != declared_scenarios:
+            raise AssertionError(f"{label}.evaluations.{canon_ev}: scenario_ids must exactly match declared scenarios")
+        if _require_nonblank_str(ev, "verdict", f"{label}.evaluations.{canon_ev}") != "PASS":
             raise AssertionError(f"{label}.evaluations.{canon_ev}: every evaluation verdict must be 'PASS'")
         _normalize_relative_path(ev.get("evidence_ref"), f"{label}.evaluations.{canon_ev}.evidence_ref")
 
     if coverage_status == "dual-covered":
         present_waivers = [k for k in _WAIVER_FIELDS if k in record]
         if present_waivers:
-            raise AssertionError(
-                f"{label}: dual-covered record must not include waiver fields: {', '.join(present_waivers)}"
-            )
-        if len(evaluations) < 2:
-            raise AssertionError(f"{label}: dual-covered requires at least 2 evaluation entries")
-        if len(runtimes) < 2 and len(families) < 2:
-            raise AssertionError(
-                f"{label}: dual-covered requires at least 2 distinct normalized runtimes or model families"
-            )
+            raise AssertionError(f"{label}: dual-covered record must not include waiver fields: {', '.join(present_waivers)}")
+        if len(evaluations) < 2 or (len(runtimes) < 2 and len(families) < 2):
+            raise AssertionError(f"{label}: dual-covered requires at least 2 distinct normalized runtimes or model families")
     else:
-        waiver_owner = record.get("waiver_owner")
-        if not isinstance(waiver_owner, str) or waiver_owner.strip().lower() != "user":
+        if _require_nonblank_str(record, "waiver_owner", label).lower() != "user":
             raise AssertionError(f"{label}: single-model-waived requires waiver_owner: user")
-        waiver_reason = record.get("waiver_reason")
-        if not isinstance(waiver_reason, str) or not waiver_reason.strip():
-            raise AssertionError(f"{label}: single-model-waived requires non-empty waiver_reason")
+        _require_nonblank_str(record, "waiver_reason", label)
         _normalize_relative_path(record.get("waiver_record_ref"), f"{label}.waiver_record_ref")
-        followup = record.get("followup_recheck_condition")
-        if not isinstance(followup, str) or not followup.strip():
-            raise AssertionError(f"{label}: single-model-waived requires non-empty followup_recheck_condition")
+        _require_nonblank_str(record, "followup_recheck_condition", label)
 
 
-def validate_multi_model_eval_guard(self_rule: str, loop: str) -> None:
+def validate_multi_model_eval_guard(self_rule: str) -> None:
     """Validate multi-model joint forward evaluation gate rules across owned visible sections."""
-    section, _, _ = _markdown_owned_section(
-        self_rule,
-        "## Multi-Model Joint Forward Evaluation Gate",
-        "self-evolution-rule.md Multi-Model Joint Forward Evaluation Gate",
-    )
-    norm_section = " ".join(_markdown_visible_content(section).split())
-    for needle in (
-        "Major Self-Evolution",
-        "cross-cli-portable-manifest.json",
-        "sim-multi-model-eval",
-        "dual-covered",
-        "single-model-waived",
-        "waiver_owner: user",
-        "verdict: PASS",
-        "status: promoted",
-    ):
+    norm_section = " ".join(_markdown_visible_content(
+        _markdown_owned_section(self_rule, "## Multi-Model Joint Forward Evaluation Gate", "self-evolution-rule.md Multi-Model Joint Forward Evaluation Gate")[0]
+    ).split())
+    for needle in ("Major Self-Evolution", "cross-cli-portable-manifest.json", "sim-multi-model-eval", "dual-covered", "single-model-waived", "waiver_owner: user", "verdict: PASS", "status: promoted", "Patch/Minor"):
         require(norm_section, needle, "self-evolution-rule.md Multi-Model Joint Forward Evaluation Gate")
-
-    loop_section, _, _ = _markdown_owned_section(
-        loop, "## One-round sequence", "skill-iteration-loop.md multi-model eval gate"
-    )
-    norm_loop = " ".join(_markdown_visible_content(loop_section).split())
-    for needle in (
-        "Multi-Model Joint Forward Evaluation Gate",
-        "dual-covered",
-        "single-model-waived",
-        "sim-multi-model-eval",
-        "Patch/Minor",
-    ):
-        require(norm_loop, needle, "skill-iteration-loop.md multi-model eval gate")
+    norm_seq = " ".join(_markdown_visible_content(
+        _markdown_owned_section(self_rule, "## One-round sequence", "self-evolution-rule.md multi-model eval gate")[0]
+    ).split())
+    for needle in ("Multi-Model Joint Forward Evaluation Gate", "dual-covered", "single-model-waived", "sim-multi-model-eval"):
+        require(norm_seq, needle, "self-evolution-rule.md multi-model eval gate")
 
 
 def _validate_backlog_sim_multi_model_evals(root: Path) -> None:
-    """Validate any SIM multi-model eval YAML records present in docs/iteration/BACKLOG.md."""
-    backlog_path = root / "docs" / "iteration" / "BACKLOG.md"
-    if not backlog_path.is_file():
-        return
-    text = backlog_path.read_text(encoding="utf-8")
-    fence_re = re.compile(r"^[ \t]*```yaml[ \t]*\r?\n(.*?)\r?\n[ \t]*```[ \t]*$", re.S | re.M | re.I)
-    for idx, match in enumerate(fence_re.finditer(text), 1):
-        block = match.group(1)
-        label = f"docs/iteration/BACKLOG.md YAML block #{idx}"
-        raw_looks_like_eval = bool(
+    for label, block in _iter_backlog_yaml_blocks(root):
+        raw_match = bool(
             re.search(r"^record_kind\s*:\s*['\"]?sim-multi-model-eval['\"]?(?:\s+#.*|\s*)$", block, re.M)
             or re.search(r"^coverage_status\s*:", block, re.M)
         )
         try:
             parsed = yaml_load(block)
         except Exception as exc:
-            if raw_looks_like_eval:
+            if raw_match:
                 raise AssertionError(f"{label}: invalid YAML in multi-model eval record: {exc}") from exc
             continue
-        is_eval = (
-            isinstance(parsed, dict)
-            and (parsed.get("record_kind") == "sim-multi-model-eval" or "coverage_status" in parsed)
-        )
-        if is_eval or raw_looks_like_eval:
+        if raw_match or (isinstance(parsed, dict) and (parsed.get("record_kind") == "sim-multi-model-eval" or "coverage_status" in parsed)):
             validate_multi_model_eval_record(parsed, label)
 
 
-RESUME_LOCAL_FIELDS = {
-    "schema_version", "change_id", "mode", "approval_status", "risk_profile",
-    "contract_revision", "lifecycle_state", "control_plane_owner", "blocked_reason",
-    "blocker_owner", "resume_condition", "next_owner", "readonly_fields",
-}
-RESUME_CONTEXT_FIELDS = {
-    "change_id", "record_kind", "mode", "approval_status", "risk_profile",
-    "control_plane_owner", "allowed_actions", "verification_commands", "reviewer_assignment",
-}
-RESUME_REVIEW_PHASES = {"implementation-review", "final-review"}
-
-
-def _resume_bytes(root: Path, path: str, label: str, *, missing=False) -> bytes | None:
-    """Bind every component and hash/parse the same regular-file bytes."""
-    _validate_artifact_ref({"path": path, "sha256": "0" * 64}, True, "reference", label)
-    descriptors = []
-    try:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        descriptor = os.open(root.resolve(), flags)
-        descriptors.append(descriptor)
-        parts = path.split("/")
-        for part in parts[:-1]:
-            descriptor = os.open(part, flags, dir_fd=descriptor)
-            descriptors.append(descriptor)
-        leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                       dir_fd=descriptor)
-        with os.fdopen(leaf, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise AssertionError(f"{label}: reference must be a regular file")
-            return stream.read()
-    except FileNotFoundError as exc:
-        if missing:
-            return None
-        raise AssertionError(f"{label}: missing reference") from exc
-    except (OSError, AttributeError) as exc:
-        raise AssertionError(f"{label}: unsafe/symlink reference or unsupported secure reader") from exc
-    finally:
-        for descriptor in reversed(descriptors):
-            os.close(descriptor)
-
-
-def _resume_json(text: str, label: str) -> dict:
-    def unique(pairs):
-        value = {}
-        for key, item in pairs:
-            if key in value:
-                raise AssertionError(f"{label}: duplicate JSON key")
-            value[key] = item
-        return value
-    try:
-        data = json.loads(text, object_pairs_hook=unique)
-    except (ValueError, UnicodeError) as exc:
-        raise AssertionError(f"{label}: invalid JSON record") from exc
-    if not isinstance(data, dict):
-        raise AssertionError(f"{label}: record must be a mapping")
-    return data
-
-
-def _resume_section(text: str, heading: str, label: str) -> dict:
-    body, _, _ = _markdown_owned_section(text, "## " + heading, label)
-    fence = re.fullmatch(r"\s*```json[ \t]*\n(.*?)\n```[ \t]*\s*", body, re.S)
-    if fence is None:
-        raise AssertionError(f"{label}: expected exactly one JSON fence")
-    return _resume_json(fence[1], label)
-
-
-def extract_resume_record(text: str, label: str) -> dict:
-    return _resume_section(text, "Session Resume", label)
-
-
-def _resume_keys(data, keys: set[str], label: str) -> None:
-    if not isinstance(data, dict) or set(data) != keys:
-        raise AssertionError(f"{label}: expected exactly {sorted(keys)}")
-
-
-def _resume_ref(ref, root: Path, label: str) -> bytes:
-    _validate_artifact_ref(ref, True, "reference", label)
-    payload = _resume_bytes(root, ref["path"], label)
-    if not payload or hashlib.sha256(payload).hexdigest() != ref["sha256"]:
-        raise AssertionError(f"{label}: reference sha256 mismatch or empty artifact")
-    return payload
-
-
-def _resume_local_assignment(context: dict) -> None:
-    """Validate both strict stage entries; legacy shapes retain their meaning."""
-    assignment = context["reviewer_assignment"]
-    if context["risk_profile"] == "compact":
-        if assignment is not None:
-            raise AssertionError("local compact: use existing inline Review applicability")
-        return
-    stages = isinstance(assignment, dict) and set(assignment) == RESUME_REVIEW_PHASES
-    if stages and context["risk_profile"] != "strict":
-        raise AssertionError("local Review: stage assignments require strict risk")
-    entries = assignment.items() if stages else [(None, assignment)]
-    identities = []
-    for phase, entry in entries:
-        _resume_keys(entry, REVIEWER_ASSIGNMENT_FIELDS, "local independent Review")
-        _validate_review_purpose(entry["review_purpose"], "local Review")
-        targets = {"control_plane_owner", "executor_assignment"}
-        if phase == "final-review":
-            targets.add("implementation_reviewer")
-        _validate_independence(entry["independence_requirement"], targets, "local Review")
-        identity = {key: entry[key] for key in ("agent_product", "agent_instance_id", "agent_role", "capability_profile")}
-        _validate_assignment(identity, "reviewer", "independent-reviewer", {"control-plane-high"}, SCHEMA6_AGENT_PRODUCTS, "local Review")
-        instance = identity["agent_instance_id"]
-        if instance == context["control_plane_owner"]["agent_instance_id"] or instance in identities or entry["result_authority"] != "governed-review-evidence":
-            raise AssertionError("local Review: independent identity and governed authority required")
-        identities.append(instance)
-
-
-def _resume_amendment(record: dict, context: dict, previous_text: str,
-                      root: Path, approval: dict) -> None:
-    """Check a scoped blocked binding amendment, without granting authority."""
-    old_record, old_data, old_progress, old_context, _ = _resume_loaded(previous_text, root)
-    data, progress = record["governance"], record["progress"]
-    for current in (old_record, record):
-        governance = current.get("governance", {})
-        if current["record_kind"] != "local" or any(governance.get(k) != v for k, v in (
-            ("risk_profile", "strict"), ("approval_status", "approved"), ("lifecycle_state", "blocked"),
-        )) or current["progress"]["verified_revision"] is not None:
-            raise AssertionError("resume amendment: only approved strict local blocked unverified states")
-    _resume_keys(old_context["reviewer_assignment"], REVIEWER_ASSIGNMENT_FIELDS, "previous amendment assignment")
-    _resume_keys(context["reviewer_assignment"], RESUME_REVIEW_PHASES, "next amendment assignment")
-    if context["reviewer_assignment"]["implementation-review"] != old_context["reviewer_assignment"]:
-        raise AssertionError("resume amendment: preserve the original Implementation assignment")
-    if {k: v for k, v in old_context.items() if k != "reviewer_assignment"} != {k: v for k, v in context.items() if k != "reviewer_assignment"}:
-        raise AssertionError("resume amendment: context facts other than reviewer_assignment must remain equal")
-    expected = {**old_record,
-                "governance": {**old_data, "contract_revision": old_data["contract_revision"] + 1},
-                "progress": {**old_progress, "contract": progress["contract"]}}
-    if record != expected or old_progress["contract"] == progress["contract"]:
-        raise AssertionError("resume amendment: preserve canonical facts except contract ref and revision+1")
-    payload = _resume_ref(approval, root, "amendment approval").decode()
-    parent = _resume_section(payload, "Resume Context", "amendment approving context")
-    _resume_keys(parent, RESUME_CONTEXT_FIELDS, "amendment approving context")
-    if any(parent[k] != v for k, v in (
-        ("record_kind", "local"), ("mode", "self-evolution"), ("approval_status", "approved"),
-        ("risk_profile", "strict"), ("control_plane_owner", data["control_plane_owner"]),
-    )) or not isinstance(parent["change_id"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", parent["change_id"]):
-        raise AssertionError("resume amendment: approved strict self-evolution context with same owner required")
-    actions = parent["allowed_actions"]
-    if not isinstance(actions, dict) or not all(_is_nonblank(k) and _is_nonblank(v) for k, v in actions.items()) or actions.get("amend-review-binding") != "local-edit":
-        raise AssertionError("resume amendment: approving context must explicitly allow amend-review-binding/local-edit")
-    _validate_string_list(parent["verification_commands"], "verification_commands", "amendment approving context")
-    if len(parent["verification_commands"]) != len(set(parent["verification_commands"])):
-        raise AssertionError("resume amendment: duplicate approving verification commands")
-    _resume_local_assignment(parent)
-    authorization = _resume_section(payload, "Resume Amendment Authorization", "resume amendment authorization")
-    _resume_keys(authorization, {"amendment_kind", "change_id", "previous_contract", "next_contract_path", "reviewer_assignment"}, "resume amendment authorization")
-    next_path = authorization["next_contract_path"]
-    _validate_artifact_ref({"path": next_path, "sha256": progress["contract"]["sha256"]}, True, "reference", "amendment next path")
-    if any(authorization[k] != v for k, v in (
-        ("amendment_kind", "strict-local-reviewer-binding"), ("change_id", data["change_id"]),
-        ("previous_contract", old_progress["contract"]), ("next_contract_path", progress["contract"]["path"]),
-        ("reviewer_assignment", context["reviewer_assignment"]),
-    )) or next_path == old_progress["contract"]["path"]:
-        raise AssertionError("resume amendment: approval must bind exact target, old contract, new path and stage assignments")
-
-
-def _resume_governance(record: dict, text: str) -> dict:
-    kind = record.get("record_kind")
-    if kind == "external":
-        _resume_keys(record, {"record_kind", "contract_revision", "progress"}, "external resume")
-        data = extract_handoff_contract(text, "external resume")
-        validate_handoff_contract(data, "external resume")
-        if type(record["contract_revision"]) is not int or record["contract_revision"] != data["contract_revision"]:
-            raise AssertionError("external resume: stale contract revision")
-        return data
-    if kind != "local" or START in text or END in text:
-        raise AssertionError("local resume: invalid kind or external marker; no downgrade")
-    _resume_keys(record, {"record_kind", "governance", "progress"}, "local resume")
-    data = record["governance"]
-    _resume_keys(data, RESUME_LOCAL_FIELDS, "local governance")
-    if data["schema_version"] != 6 or type(data["schema_version"]) is not int:
-        raise AssertionError("local governance: schema 6 subset required")
-    if not _is_nonblank(data["change_id"]) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", data["change_id"]):
-        raise AssertionError("local governance: invalid change_id")
-    for field, choices in (("mode", MODES), ("approval_status", APPROVAL_STATUSES),
-                           ("risk_profile", RISK_PROFILES), ("lifecycle_state", LIFECYCLE_STATES),
-                           ("next_owner", NEXT_OWNERS), ("blocker_owner", BLOCKER_OWNERS)):
-        if not isinstance(data[field], str) or data[field] not in choices:
-            raise AssertionError(f"local governance: invalid {field}")
-    _require_positive_int(data, "contract_revision", "local governance")
-    _validate_assignment(data["control_plane_owner"], "control_plane_owner", "control-plane",
-                         {"control-plane-high"}, {"codex"}, "local governance")
-    immutable = RESUME_LOCAL_FIELDS & SCHEMA6_IMMUTABLE_FIELDS
-    readonly = data["readonly_fields"]
-    if not isinstance(readonly, list) or not all(isinstance(key, str) for key in readonly) or len(readonly) != len(set(readonly)) or set(readonly) != immutable:
-        raise AssertionError("local governance: readonly_fields must match applicable immutable subset")
-    if data["lifecycle_state"] == "blocked":
-        if not all(_is_nonblank(data[k]) for k in ("blocked_reason", "resume_condition")) or data["blocker_owner"] == "none":
-            raise AssertionError("local governance: blocker reason/owner/resume_condition required")
-    elif data["blocked_reason"] is not None or data["resume_condition"] is not None or data["blocker_owner"] != "none":
-        raise AssertionError("local governance: nonblocked state has contradictory blocker")
-    return data
-
-
-def _resume_verification(progress: dict, data: dict, context: dict, root: Path) -> dict | None:
-    verified = progress["verified_revision"]
-    if verified is None:
-        return None
-    _resume_keys(verified, {"revision", "inputs", "fingerprint", "commands"}, "verified_revision")
-    if type(verified["revision"]) is not int or not 1 <= verified["revision"] <= data["contract_revision"]:
-        raise AssertionError("verified_revision: invalid revision")
-    inputs = verified["inputs"]
-    if not isinstance(inputs, dict) or not inputs:
-        raise AssertionError("verified_revision: nonempty scoped inputs required")
-    command_records = verified["commands"]
-    if not isinstance(command_records, list) or not command_records:
-        raise AssertionError("verified_revision: commands required")
-    excluded = {f"docs/agent-collab/{data['change_id']}/status.md"}
-    commands = set()
-    for entry in command_records:
-        _resume_keys(entry, {"command", "result", "evidence"}, "verification command")
-        if not _is_nonblank(entry["command"]) or entry["command"] in commands or entry["result"] != "pass":
-            raise AssertionError("verification: duplicate/invalid command result")
-        commands.add(entry["command"])
-        evidence = _resume_json(_resume_ref(entry["evidence"], root, "verification evidence"), "verification evidence")
-        excluded.add(entry["evidence"]["path"])
-        for key, value in (("evidence_role", "final-verification"), ("evidence_result", "pass"),
-                           ("change_id", data["change_id"]), ("contract_revision", verified["revision"]),
-                           ("source_fingerprint", verified["fingerprint"]),
-                           ("agent_identity", data["control_plane_owner"])):
-            if evidence.get(key) != value:
-                raise AssertionError(f"verification evidence: mismatched {key}")
-        exits = evidence.get("commands")
-        if not isinstance(exits, dict) or type(exits.get(entry["command"])) is not int or exits[entry["command"]] != 0:
-            raise AssertionError("verification evidence: command exit must be 0")
-    if not set(context["verification_commands"]) <= commands:
-        raise AssertionError("verification: missing required command coverage")
-    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if verified["fingerprint"] != digest:
-        raise AssertionError("verified_revision: fingerprint mismatch")
-    for path, expected in inputs.items():
-        if path in excluded:
-            raise AssertionError("verified_revision: self/evidence input creates hash cycle")
-        if expected is not None and (not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected)):
-            raise AssertionError("verified_revision: invalid input hash/absence")
-        payload = _resume_bytes(root, path, "verified input", missing=True)
-        actual = hashlib.sha256(payload).hexdigest() if payload is not None else None
-        if actual != expected:
-            raise AssertionError("verified inputs changed: preserve checkpoint/edits; verify current inputs before resume")
-    return verified
-
-
-def _resume_review(refs: list, role: str, data: dict, context: dict, root: Path,
-                   fingerprint: str, previous_text: str | None = None) -> dict:
-    found = []
-    for ref in refs:
-        payload = _resume_ref(ref, root, "completed reference")
-        if not payload.lstrip().startswith(b"{"):
-            continue
-        evidence = _resume_json(payload, "local Review")
-        if evidence.get("evidence_role") != role:
-            continue
-        found.append(evidence)
-    if len(found) != 1:
-        raise AssertionError(f"local Review: exactly one {role} PASS required")
-    evidence = found[0]
-    expected = context["reviewer_assignment"]
-    if isinstance(expected, dict) and set(expected) == RESUME_REVIEW_PHASES:
-        expected = expected[role]
-    identity = data["control_plane_owner"] if expected is None else {
-        key: expected[key] for key in ("agent_product", "agent_instance_id", "agent_role", "capability_profile")
-    }
-    if evidence.get("reviewer_assignment") != expected or evidence.get("agent_identity") != identity:
-        raise AssertionError("local Review: identity/independent assignment mismatch")
-    if evidence.get("change_id") != data["change_id"] or evidence.get("evidence_result") != "pass" or evidence.get("source_fingerprint") != fingerprint:
-        raise AssertionError("local Review: stale or non-PASS evidence")
-    revision = evidence.get("contract_revision")
-    if type(revision) is not int or not 1 <= revision < data["contract_revision"] or not isinstance(evidence.get("canonical_sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", evidence["canonical_sha256"]):
-        raise AssertionError("local Review: prior revision and canonical SHA required")
-    if previous_text is not None:
-        previous = _resume_governance(extract_resume_record(previous_text, "previous"), previous_text)
-        if evidence.get("contract_revision") != previous["contract_revision"] or evidence.get("canonical_sha256") != hashlib.sha256(previous_text.encode()).hexdigest():
-            raise AssertionError("local Review: actual previous revision/SHA required")
-    return evidence
-
-
-def _resume_loaded(text: str, root: Path, actor: dict | None = None) -> tuple:
-    """Validate recorded facts/references, including read-only terminal inventory."""
-    root = root.resolve()
-    record = extract_resume_record(text, "session resume")
-    data = _resume_governance(record, text)
-    progress = record["progress"]
-    _resume_keys(progress, {"goal", "contract", "plan", "completed", "next_action", "verified_revision"}, "progress/next_action")
-    if not _is_nonblank(progress["goal"]):
-        raise AssertionError("progress: goal required")
-    context = _resume_section(_resume_ref(progress["contract"], root, "contract context").decode(), "Resume Context", "contract context")
-    _resume_keys(context, RESUME_CONTEXT_FIELDS, "contract context")
-    for key in ("change_id", "mode", "approval_status", "risk_profile", "control_plane_owner"):
-        if context[key] != data[key]:
-            raise AssertionError(f"contract context: mismatched {key}")
-    if context["record_kind"] != record["record_kind"]:
-        raise AssertionError("contract context: external/local kind cannot downgrade")
-    _validate_string_list(context["verification_commands"], "verification_commands", "contract context")
-    if len(context["verification_commands"]) != len(set(context["verification_commands"])):
-        raise AssertionError("contract context: duplicate verification command")
-    if not isinstance(context["allowed_actions"], dict) or not context["allowed_actions"] or not all(_is_nonblank(k) and _is_nonblank(v) for k, v in context["allowed_actions"].items()):
-        raise AssertionError("contract context: explicit allowed actions/permissions required")
-    assignment = context["reviewer_assignment"]
-    if record["record_kind"] == "external":
-        if assignment != data["reviewer_assignment"]:
-            raise AssertionError("external contract context: reviewer_assignment must match full Handoff")
-    else:
-        _resume_local_assignment(context)
-    if progress["plan"] is not None:
-        _resume_ref(progress["plan"], root, "plan")
-    if not isinstance(progress["completed"], list):
-        raise AssertionError("progress: completed references must be a list")
-    for ref in progress["completed"]:
-        payload = _resume_ref(ref, root, "completed")
-        if record["record_kind"] == "local" and (b"COOP_EVIDENCE_MANIFEST_START" in payload or b"COOP_EVIDENCE_MANIFEST_END" in payload or START.encode() in payload or END.encode() in payload):
-            raise AssertionError("local resume: retained external artifact cannot downgrade")
-    action = progress["next_action"]
-    if data["lifecycle_state"] == "complete":
-        if action is not None:
-            raise AssertionError("complete: no pending next_action")
-    else:
-        _resume_keys(action, {"action", "owner", "permission", "inputs"}, "next_action")
-        if not all(_is_nonblank(action[key]) for key in ("action", "owner", "permission")):
-            raise AssertionError("next_action: nonblank action/owner/permission required")
-        if action["owner"] != data["next_owner"] or context["allowed_actions"].get(action["action"]) != action["permission"]:
-            raise AssertionError("next_action: owner/action/permission not authorized by context")
-        if not isinstance(action["inputs"], list):
-            raise AssertionError("next_action: inputs must be hashed references")
-        for ref in action["inputs"]:
-            _resume_ref(ref, root, "next_action input")
-        if data["lifecycle_state"] == "blocked" and action["action"] != "wait":
-            raise AssertionError("blocked: next_action must wait for resume_condition")
-    if data["approval_status"] not in {"approved", "not-required"} and data["lifecycle_state"] != "blocked":
-        raise AssertionError("approval: cannot advance proposed/blocked scope")
-    if actor is not None and actor != data["control_plane_owner"]:
-        raise AssertionError("resume assignment: new actor cannot impersonate owner")
-    verified = _resume_verification(progress, data, context, root)
-    if record["record_kind"] == "local" and data["risk_profile"] != "compact" and data["lifecycle_state"] in {"awaiting-final-verification", "complete"}:
-        if verified is None:
-            raise AssertionError("local Review: verified scoped inputs required")
-        _resume_review(progress["completed"], "implementation-review", data, context, root, verified["fingerprint"])
-        if data["lifecycle_state"] == "complete" and set(context["reviewer_assignment"]) == RESUME_REVIEW_PHASES:
-            final = _resume_review(progress["completed"], "final-review", data, context, root, verified["fingerprint"])
-            if final["contract_revision"] != verified["revision"]:
-                raise AssertionError("local Review: Final revision must match persisted verified revision")
-    return record, data, progress, context, verified
-
-
-EXTERNAL_REBIND_PIN_KEYS = {
-    "amendment_kind", "scope", "change_id", "previous_control_plane_owner",
-    "control_plane_owner", "previous_status_sha256",
-}
-EXTERNAL_MOVE_DIFF = {
-    "control_plane_owner", "contract_revision", "blocked_reason", "resume_condition",
-}
-
-
-def _external_rebind_pin_path() -> Path:
-    return Path(__file__).resolve().parent.parent / "references" / "external-control-plane-rebinds.json"
-
-
-def _load_external_rebind_pin() -> dict | None:
-    """Read the one external owner move. Absence keeps the Codex-only owner."""
-    path = _external_rebind_pin_path()
-    try:
-        metadata = path.lstat()
-    except FileNotFoundError:
-        return None
-    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-        raise AssertionError("external control-plane rebind: pin must be a regular non-symlink file")
-    if stat.S_IMODE(metadata.st_mode) != 0o600:
-        raise AssertionError("external control-plane rebind: pin mode must be 0600")
-    payload = path.read_bytes()
-    if not payload.strip():
-        return None
-
-    def unique(pairs):
-        value = {}
-        for key, item in pairs:
-            if key in value:
-                raise AssertionError("external control-plane rebind pin: duplicate JSON key")
-            value[key] = item
-        return value
-
-    try:
-        data = json.loads(payload.decode(), object_pairs_hook=unique)
-    except (ValueError, UnicodeError) as exc:
-        raise AssertionError("external control-plane rebind pin: invalid JSON") from exc
-    if isinstance(data, list):
-        if len(data) != 1:
-            return None
-        _validate_external_rebind_entry(data[0])
-        return data[0]
-    raise AssertionError("external control-plane rebind: pin must be a one-entry JSON array")
-
-
-def _validate_external_rebind_entry(entry) -> None:
-    if not isinstance(entry, dict) or set(entry) != EXTERNAL_REBIND_PIN_KEYS:
-        raise AssertionError("external control-plane rebind: pin entry keys are invalid")
-    if entry["amendment_kind"] != "external-control-plane-rebind" or entry["scope"] != "this-change-only":
-        raise AssertionError("external control-plane rebind: kind and scope must stay task-scoped")
-    if not isinstance(entry["change_id"], str) or re.fullmatch(
-        r"[a-z0-9]+(?:-[a-z0-9]+)*", entry["change_id"]
-    ) is None:
-        raise AssertionError("external control-plane rebind: invalid change_id")
-    _validate_assignment(
-        entry["previous_control_plane_owner"], "previous_control_plane_owner",
-        "control-plane", {"control-plane-high"}, {"codex"}, "external control-plane rebind",
-    )
-    _validate_assignment(
-        entry["control_plane_owner"], "control_plane_owner",
-        "control-plane", {"control-plane-high"}, {"grok-cli"}, "external control-plane rebind",
-    )
-    digest = entry["previous_status_sha256"]
-    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
-        raise AssertionError("external control-plane rebind: previous_status_sha256 is invalid")
-
-
-def _external_grok_owner_allowed(data: dict) -> bool:
-    """True when the current owner is exactly the single pinned Grok owner."""
-    plane = data.get("control_plane_owner")
-    if not isinstance(plane, dict) or plane.get("agent_product") != "grok-cli":
-        return False
-    entry = _load_external_rebind_pin()
-    if entry is None or entry["change_id"] != data.get("change_id"):
-        return False
-    if plane != entry["control_plane_owner"]:
-        raise AssertionError("external control-plane rebind: owner does not match the pin")
-    reviewer = data.get("reviewer_assignment") or {}
-    owner_id = plane["agent_instance_id"]
-    if owner_id == reviewer.get("agent_instance_id"):
-        raise AssertionError(
-            "external control-plane rebind: new owner must differ from the reviewer"
-        )
-    return True
-
-
-def require_external_control_plane_section(text: str, data: dict, label: str) -> None:
-    """The active Grok owner status must repeat the single pin entry."""
-    plane = data.get("control_plane_owner")
-    if not isinstance(plane, dict) or plane.get("agent_product") != "grok-cli":
-        return
-    entry = _load_external_rebind_pin()
-    if entry is None or entry["change_id"] != data.get("change_id") or entry["control_plane_owner"] != plane:
-        return
-    observed = _resume_section(text, "External Control Plane Rebind", label)
-    if observed != entry:
-        raise AssertionError(f"{label}: external control-plane rebind section must equal the pin entry")
-
-
-def _external_owner_move(
-    before: dict,
-    after: dict,
-    previous_status_sha256: str | None,
-    *,
-    legacy_parent: bool,
-) -> bool:
-    """Accept only the pinned owner move. Any other owner change stays readonly."""
-    if legacy_parent or not isinstance(before, dict) or not isinstance(after, dict):
-        return False
-    entry = _load_external_rebind_pin()
-    if entry is None:
-        return False
-    if before.get("change_id") != entry["change_id"] or after.get("change_id") != entry["change_id"]:
-        return False
-    if (
-        before.get("control_plane_owner") != entry["previous_control_plane_owner"]
-        or after.get("control_plane_owner") != entry["control_plane_owner"]
-    ):
-        return False
-    if previous_status_sha256 != entry["previous_status_sha256"]:
-        raise AssertionError("external control-plane rebind: previous status hash mismatch")
-    if (
-        before.get("lifecycle_state") != "awaiting-final-verification"
-        or after.get("lifecycle_state") != "awaiting-final-verification"
-    ):
-        raise AssertionError(
-            "external control-plane rebind: lifecycle must stay awaiting-final-verification"
-        )
-    pending = ("pass", "pending", "pending")
-    if _result_tuple(before) != pending or _result_tuple(after) != pending:
-        raise AssertionError("external control-plane rebind: final gates must stay pending")
-    if after.get("contract_revision") != before.get("contract_revision") + 1:
-        raise AssertionError("external control-plane rebind: revision must increase by exactly one")
-    for key in set(before) | set(after):
-        if key not in EXTERNAL_MOVE_DIFF and before.get(key) != after.get(key):
-            raise AssertionError(f"external control-plane rebind: unexpected field change: {key}")
-    return True
-
-
-def validate_resume_record(text: str, root: Path, *, previous_text: str | None = None,
-                           actor: dict | None = None, amendment_approval: dict | None = None) -> dict:
-    """Read/validate facts; never authenticate an actor or grant write/signoff."""
-    root = root.resolve()
-    record, data, progress, context, verified = _resume_loaded(text, root, actor)
-    action = progress["next_action"]
-    previous = None
-    if amendment_approval is not None:
-        if previous_text is None:
-            raise AssertionError("resume amendment: actual previous canonical text required")
-        if record["record_kind"] != "local":
-            raise AssertionError("resume amendment: external records cannot select local amendment")
-        _resume_amendment(record, context, previous_text, root, amendment_approval)
-    if previous_text is not None:
-        previous_record = extract_resume_record(previous_text, "previous resume")
-        previous = _resume_governance(previous_record, previous_text)
-        if previous_record["record_kind"] != record["record_kind"] or (amendment_approval is None and previous_record["progress"]["contract"] != progress["contract"]):
-            raise AssertionError("resume: readonly kind/context cannot change in place")
-        if record["record_kind"] == "local":
-            for key in RESUME_LOCAL_FIELDS & SCHEMA6_IMMUTABLE_FIELDS:
-                if previous[key] != data[key]:
-                    raise AssertionError(f"resume: readonly field changed: {key}")
-            if previous["lifecycle_state"] == "complete" or data["contract_revision"] != previous["contract_revision"] + 1:
-                raise AssertionError("resume: terminal state or invalid revision increment")
-            permitted = set(ALLOWED_TRANSITIONS[previous["lifecycle_state"]]) | {previous["lifecycle_state"]}
-            if data["risk_profile"] == "compact" and previous["lifecycle_state"] == "ready-for-execution":
-                permitted.add("awaiting-final-verification")
-            if data["lifecycle_state"] not in permitted:
-                raise AssertionError("resume: invalid lifecycle transition")
-            if data["lifecycle_state"] == "awaiting-final-verification" and previous["lifecycle_state"] != "awaiting-final-verification":
-                if verified is None:
-                    raise AssertionError("local Review: verified scoped inputs required")
-                if data["risk_profile"] != "compact":
-                    _resume_review(progress["completed"], "implementation-review", data, context, root, verified["fingerprint"], previous_text)
-    if record["record_kind"] == "external":
-        if previous is not None:
-            validate_evidence_artifacts(previous, root, "previous external")
-        validate_evidence_artifacts(data, root, "external resume", previous,
-                                    hashlib.sha256(previous_text.encode()).hexdigest() if previous_text is not None else None)
-    elif data["lifecycle_state"] == "complete":
-        if previous is None or previous["lifecycle_state"] != "awaiting-final-verification":
-            raise AssertionError("complete: actual previous persisted final-verification snapshot required")
-        old_verified = previous_record["progress"]["verified_revision"]
-        if verified is None or old_verified != verified or verified["revision"] != previous["contract_revision"]:
-            raise AssertionError("complete: verification must already be persisted at previous revision")
-        _resume_review(progress["completed"], "final-review", data, context, root, verified["fingerprint"], previous_text)
-    return {"change_id": data["change_id"], "record_kind": record["record_kind"],
-            "state": data["lifecycle_state"], "next_action": action,
-            "verified_revision": verified["revision"] if verified else None,
-            "authority_granted": False}
-
-
-def recover_project_session(root: Path, *, change_id: str | None = None,
-                            actor: dict | None = None) -> dict:
-    root = root.resolve()
-    base = root / "docs/agent-collab"
-    for parent in (root / "docs", base):
-        if parent.is_symlink():
-            raise AssertionError("resume inventory: unsafe symlink directory")
-    candidates = []
-    for path in sorted(base.glob("*/status.md")):
-        relative = path.relative_to(root).as_posix()
-        text = _resume_bytes(root, relative, "canonical status").decode()
-        record = extract_resume_record(text, "canonical status")
-        governance = _resume_governance(record, text)
-        if governance["change_id"] != path.parent.name:
-            raise AssertionError("canonical status: directory/change_id mismatch")
-        if governance["lifecycle_state"] != "complete":
-            candidates.append((governance["change_id"], text))
-        elif governance["change_id"] == change_id:
-            _resume_loaded(text, root, actor)
-            return {"change_id": change_id, "state": "recorded-complete", "next_action": None, "authority_granted": False}
-    selected = [(key, text) for key, text in candidates if change_id is None or key == change_id]
-    if len(selected) != 1:
-        raise AssertionError("resume: select one of multiple unfinished changes, or no resumable state exists")
-    return validate_resume_record(selected[0][1], root, actor=actor)
+_LEGACY_HANDOFF_MODULE = _load_legacy_handoff_validator()
+globals().update(_LEGACY_HANDOFF_MODULE.bind_core_globals(globals()))
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -3645,9 +2689,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     if args.resume_amendment_approval is not None and (not args.resume_status or not args.artifact_root or not args.previous_status or args.status):
         parser.error("--resume-amendment-approval requires --resume-status/--artifact-root/--previous-status and never --status")
     if bool(args.legacy_inventory_root) != bool(args.legacy_inventory_output):
-        parser.error(
-            "--legacy-inventory-root and --legacy-inventory-output are required together"
-        )
+        parser.error("--legacy-inventory-root and --legacy-inventory-output are required together")
     return args
 
 
@@ -3656,157 +2698,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     root = Path(args.root).resolve()
     skill = read(root / "SKILL.md")
-    request_modes = read(root / "references" / "request-modes.md")
-    approved = read(root / "references" / "approved-implementation-workflow.md")
-    response_patterns = read(root / "references" / "response-patterns.md")
-    readme_path = root / "README.md"
-    readme_cn_path = root / "README_cn.md"
-    readme = read(readme_path) if readme_path.is_file() else None
-    readme_cn = read(readme_cn_path) if readme_cn_path.is_file() else None
-    completion = read(root / "references" / "completion-contract.md")
     self_rule = read(root / "references" / "self-evolution-rule.md")
-    evidence = read(root / "references" / "step-evidence-gate.md")
-    handoff = read(root / "references" / "handoff-contract.md")
-    adapter = read(root / "references" / "superpowers-adapter.md")
-    capability = read(root / "references" / "agent-capability-routing.md")
-    lease = read(root / "references" / "confirmation-lease.md")
-    learning = read(root / "references" / "learning-candidate-pipeline.md")
-    local_checkpoint = read(root / "references" / "local-instruction-checkpoint.md")
-    learning_closeout = read(root / "references" / "project-learning-closeout.md")
     learning_template = read(root / "templates" / "learning-candidate-template.md")
-    final_verification_template = read(root / "templates" / "final-verification-template.md")
+    agents_path = root / "AGENTS.md"
+    agents_text = read(agents_path) if (_is_repo_source_root(root) and agents_path.is_file()) else None
 
-    loop = read(root / "references" / "skill-iteration-loop.md")
     validate_frontmatter(skill)
+    validate_skill_frontmatter_triggers(skill)
     validate_reference_links(root, skill)
-    validate_skill_iteration_entry(skill, loop, self_rule)
-    validate_sim_rule_retirement_guard(self_rule, loop, learning_template)
-    _validate_backlog_sim_retirements(root)
-    validate_multi_model_eval_guard(self_rule, loop)
+    validate_anti_bloat_budgets(root)
+    validate_ccg_v6_bridge(root)
+    validate_invariant_anchors(root)
+    validate_skill_iteration_entry(skill, self_rule, agents_text=agents_text)
+    validate_sim_rule_retirement_guard(self_rule, learning_template)
+    retired_surfaces = _validate_backlog_sim_retirements(root)
+    validate_legacy_archive_provenance(root, retired_surfaces=retired_surfaces)
+    validate_multi_model_eval_guard(self_rule)
     _validate_backlog_sim_multi_model_evals(root)
-    validate_governed_caveman_lite(
-        skill,
-        response_patterns,
-        readme,
-        readme_cn,
-    )
-    validate_completion_contract(
-        skill, completion, response_patterns, approved, evidence
-    )
-    for needle in (
-        "OpenSpec + Superpowers Change Gate", "Self-Evolution",
-        "Do not implement OpenSpec-required work before approval",
-        "Do not claim completion without fresh verification evidence and Review PASS",
-        "Handoff Contract", "codex-brief-antigravity-review",
-        "Review and fix", "not Review-only", "Preflight Review",
-    ):
-        require(skill + request_modes + approved, needle, "routing gates")
-    for needle in (
-        "single design approval", "not every TDD micro-step",
-        "inline implementation", "Review PASS",
-        "OpenSpec closeout",
-    ):
-        require(approved, needle, "approved-implementation-workflow.md")
-    require(completion, "final_critical", "completion-contract.md")
-    for needle in (
-        "Do not self-modify without a backup",
-        "Do not bypass OpenSpec approval for Major self-evolution",
-        "specific OpenSpec change", "Do not sync to GitHub or push without explicit user approval",
-        "Backups created for self-evolution are temporary rollback aids, not history.",
-    ):
-        require(self_rule, needle, "self-evolution-rule.md")
-    for needle in (
-        "business slice", "Review Gate", "No completion claim is allowed without Review PASS",
-        "path:line", "Formal verification",
-    ):
-        require(evidence, needle, "step-evidence-gate.md")
-    for needle in (
-        "single OpenSpec design contract", "never grants Git permission",
-        "Preflight Review", "artifact revision",
-    ):
-        require(adapter, needle, "superpowers-adapter.md")
 
-    bounded_preflight = "\n".join((skill, approved, adapter, evidence))
-    for needle in (
-        "FULL_PREFLIGHT", "FOCUSED_RECHECK", "CONTROL_PLANE_ADJUDICATION",
-        "finding_completeness", "lineage_root_revision", "reviewed_revision",
-        "parent_review", "reviewer_identity", "same_reviewer_instance",
-        "protected_boundaries",
-        "declared_correction_set", "mechanical_self_check",
-        "non_blocking_recommendations", "accepted_residual_risks",
-        "whole regular-file bytes", "regular non-symlink file",
-        "immutable `parent_review`", "author/executor identity",
-        "two blocked Review results", "one terminal focused recheck",
-        "existing private read-only", "changed effects", "Any profile change",
-    ):
-        require(bounded_preflight, needle, "bounded Plan Preflight convergence")
-    for needle in (
-        "scope", "contract/spec", "acceptance", "risk/evidence profile",
-        "authority", "assignments", "allowed/forbidden files",
-        "branch/worktree", "database/production", "Git/publication/deployment",
-        "P0/P1", "security", "integrity/data loss", "false evidence",
-    ):
-        require(approved, needle, "approved-implementation-workflow.md bounded preflight")
-    if "Preflight `FAIL`" in bounded_preflight:
-        raise AssertionError("bounded Plan Preflight convergence: FAIL result is forbidden")
-
-    for needle in (
-        "control-plane-high", "cohesive-medium", "mechanical-low",
-        "model names", "BLOCKED",
-    ):
-        require(capability, needle, "agent-capability-routing.md")
-    for needle in (
-        "Tool/platform authorization", "Scope/workflow authorization",
-        "Business/production authorization", "invalidation_conditions",
-    ):
-        require(lease, needle, "confirmation-lease.md")
-    for needle in (
-        "Candidate Card", "two independent", "false-PASS", "proposal creation only",
-    ):
-        require(learning, needle, "learning-candidate-pipeline.md")
-    validate_project_learning_gate(
-        skill, approved, completion, learning_closeout, learning_template
-    )
-    for needle in (
-        "must not be intentionally ignored",
-        "does not require `git add`, commit, or push",
-    ):
-        require(local_checkpoint, needle, "local-instruction-checkpoint.md")
-
-    validate_native_agent_consumption(
-        read(root / "references/shared-global-governance.md"), local_checkpoint, adapter,
-        read(root / "references/cross-cli-sync.md"), read(root / "references/sync-checklist.md"),
-    )
-
-    contract = extract_handoff_contract(handoff, "handoff-contract.md")
-    validate_handoff_contract(contract, "handoff-contract.md")
-    require(handoff, "must not embed another mutable block", "handoff-contract.md")
-    require(handoff, "awaiting-final-verification", "handoff-contract.md")
-    for needle in (
-        "COOP_EVIDENCE_MANIFEST_START", "evidence_role", "evidence_result",
-        "current_batch", "attempt", "contract_revision", "canonical_sha256",
-        "agent_product", "agent_instance_id", "agent_role", "capability_profile",
-        "control_plane_owner", "executor_assignment", "reviewer_assignment",
-        "decision_source", "confirmation_lease",
-        "timeout-audit", "role-to-state binding", "result-to-status binding",
-    ):
-        require(handoff, needle, "handoff-contract.md")
-    for needle in (
-        "COOP_EVIDENCE_MANIFEST_START", "evidence_role: final-verification",
-        "evidence_result:", "current_batch:", "attempt:",
-        "contract_revision:", "canonical_sha256:",
-        "agent_product: codex", "agent_instance_id:",
-        "agent_role: control-plane", "capability_profile: control-plane-high",
-    ):
-        require(final_verification_template, needle, "final-verification-template.md")
     if args.legacy_inventory_root:
         records = inventory_legacy_handoffs(args.legacy_inventory_root)
         active = [record for record in records if record["drain_status"] == "active"]
-        payload = {
-            "legacy_audit": "pass" if not active else "blocked",
-            "active_legacy_count": len(active),
-            "records": records,
-        }
+        payload = {"legacy_audit": "pass" if not active else "blocked", "active_legacy_count": len(active), "records": records}
         _write_exclusive_json(args.legacy_inventory_output, payload)
         print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
         if active:
@@ -3837,33 +2750,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.resume_actor is not None and args.resume_actor != data["control_plane_owner"]["agent_instance_id"]:
             raise AssertionError("resume: actor diagnostic does not match assignment")
         amendment_approval = _resume_json(args.resume_amendment_approval, "amendment approval reference") if args.resume_amendment_approval is not None else None
-        print(json.dumps(validate_resume_record(text, project_root, previous_text=previous_text,
-                                              amendment_approval=amendment_approval), sort_keys=True))
+        print(json.dumps(validate_resume_record(text, project_root, previous_text=previous_text, amendment_approval=amendment_approval), sort_keys=True))
     if args.status:
         status_path = args.status.resolve()
         status_text = read(status_path)
         status = extract_handoff_contract(status_text, str(args.status))
         validate_handoff_contract(status, str(args.status))
         require_external_control_plane_section(status_text, status, str(args.status))
-        previous = None
-        previous_sha256 = None
+        previous, previous_sha256 = None, None
         if args.previous_status:
             previous_path = args.previous_status.resolve()
             previous_text = read(previous_path)
             previous = extract_handoff_contract(previous_text, str(args.previous_status))
             validate_handoff_contract(previous, str(args.previous_status))
-            require_external_control_plane_section(
-                previous_text, previous, str(args.previous_status)
-            )
+            require_external_control_plane_section(previous_text, previous, str(args.previous_status))
             validate_evidence_artifacts(previous, args.artifact_root, str(args.previous_status))
             previous_sha256 = hashlib.sha256(previous_path.read_bytes()).hexdigest()
-        validate_evidence_artifacts(
-            status,
-            args.artifact_root,
-            str(args.status),
-            previous=previous,
-            previous_status_sha256=previous_sha256,
-        )
+        validate_evidence_artifacts(status, args.artifact_root, str(args.status), previous=previous, previous_status_sha256=previous_sha256)
         print(f"Runtime Handoff status valid: {args.status}")
     print(f"Core gates valid: {root}")
     return 0

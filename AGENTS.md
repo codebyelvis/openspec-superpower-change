@@ -15,13 +15,13 @@
   changes or production, credential, destructive, Git or publication authority.
 - Before completion after correction/Review history, or when asked to archive and
   distill a session, read `docs/engineering-invariants.md` and
-  `references/project-learning-closeout.md`.
+  `references/completion-and-evidence.md#learning-enforcement`.
 - Use Self-Evolution mode when modifying this skill itself.
 - Create a backup before self-evolution changes.
-- Treat trigger scope, OpenSpec boundaries, Superpowers boundaries, Step Evidence Gate signoff conditions, and completion-claim rules as Major self-evolution. Major changes require OpenSpec approval before implementation.
+- Treat trigger scope, OpenSpec boundaries, slice verification & completion-and-evidence signoff conditions, and completion-claim rules as Major self-evolution. Major changes require OpenSpec approval before implementation.
 - Do not weaken Non-negotiables.
 - Do not push without explicit user approval.
-- 固定迭代口令是对本仓库一轮 push 的明确批准；仅适用于 `references/skill-iteration-loop.md` 规定的单轮范围，其他路径的 push 禁令不变。
+- 固定迭代口令是对本仓库一轮 push 的明确批准；仅适用于 `references/self-evolution-rule.md#iteration-authorization` 规定的单轮范围，其他路径的 push 禁令不变。
 
 ## Validation
 
@@ -43,4 +43,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
 ## Sync
 
-Read `references/sync-checklist.md` before syncing changes between the local runtime skill and this open-source project.
+Read `references/cross-cli-sync.md` before syncing changes between the local runtime skill and this open-source project.

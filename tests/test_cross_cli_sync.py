@@ -483,13 +483,22 @@ class ManifestAndTriggerTests(unittest.TestCase):
         }
         expected_targets = {"codex", "pi", "antigravity-cli", "grok-cli"}
         for relative in (
-            "references/local-instruction-checkpoint.md",
-            "references/project-learning-closeout.md",
+            "references/completion-and-evidence.md",
+            "references/self-evolution-rule.md",
             "templates/learning-candidate-template.md",
         ):
             with self.subTest(relative=relative):
                 self.assertIn(relative, router_files)
                 self.assertEqual(router_files[relative], expected_targets)
+        for retired in (
+            "references/local-instruction-checkpoint.md",
+            "references/project-learning-closeout.md",
+            "references/response-patterns.md",
+            "references/superpowers-adapter.md",
+            "templates/evidence-template.md",
+        ):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, router_files)
 
     def test_manifest_rejects_sensitive_categories(self):
         for denied in (

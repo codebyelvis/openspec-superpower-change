@@ -251,6 +251,8 @@ def install_fixture(
         managed_hash = sha256(target)
     elif case_public["id"] != "ordinary_question":
         adapter_source = router_source / "references" / "superpowers-adapter.md"
+        if not adapter_source.exists():
+            adapter_source = router_source / "docs" / "legacy-v1" / "references" / "superpowers-adapter.md"
         if adapter_source.is_symlink() or not adapter_source.is_file():
             raise ProbeFailure(
                 f"{case_public['id']}: same-revision Superpowers adapter missing"

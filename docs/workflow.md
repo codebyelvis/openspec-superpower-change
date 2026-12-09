@@ -1,16 +1,13 @@
-# Workflow
+# Workflow (v2.0)
 
-`openspec-superpower-change` routes governed changes proportionally by risk and contract impact rather than forcing a single heavy linear ceremony:
+`openspec-superpower-change` v2.0 routes explicitly entered work into three lean tracks proportional to risk and contract impact, while keeping active `CCG v6` compatibility until `S14c`:
 
-1. Read applicable local instructions and only the task-relevant code/docs and phase-selected references.
-2. Record Gate 0 before state-changing edits, commands, or proposal creation (one line for obvious local reversible work).
-3. Clarify domain terms or material trade-offs (`grill-with-docs` / `brainstorming`) only when unresolved choices materially affect scope, architecture, security, compatibility, or acceptance.
-4. Decide whether OpenSpec is required (`references/openspec-decision-rule.md`).
-5. **Compact Direct Change**: apply the minimal edit, run required/relevant checks, and record an inline diff/self-review without standalone Plan, Preflight, or `status.md` ceremony.
-6. **Daily Requirement Closed-Loop (`/autoloop`)**: match or session-distill `docs/req/*.md` + `验收标准`, implement minimally, and run `scripts/autoloop_ctl.py run` for background verification plus isolated read-only AGY review (up to 2 auto-repair rounds).
-7. **OpenSpec-Required Work**: draft and validate `openspec/changes/<change-id>/` with `openspec validate <change-id> --strict`, then stop for explicit user approval before implementation.
-8. **Plan-Anchored Execution**: when approved OpenSpec `design.md` + `tasks.md` already define the Four Hard Anchors (scope, `path:line` targets, cohesive batches, exact test commands), execute directly without a duplicate Superpowers plan or standalone local Preflight JSON; otherwise generate an executable plan and run bounded Preflight Review (`FULL_PREFLIGHT` + at most one `FOCUSED_RECHECK`).
-9. Apply Step Evidence Gate to complete business slices (recording concise inline RED-to-GREEN proof rather than intermediate JSON sprawl), not TDD micro-steps.
-10. Run verification and profile-appropriate Review; actionable findings return to same-scope fix, fresh verification, and Review (stopping on the two-failure breaker or scope drift).
-11. Run Project Learning Closeout when correction/Review history or an explicit archive/distill request triggers durable promotion.
-12. Evaluate `references/completion-contract.md`: persist fresh final verification and Final Review (consolidated into one post-verification report on eligible single-slice standard work), reconcile OpenSpec `tasks.md`, archive when permitted, and report changed files, evidence, residual risks, and next steps.
+1. **Explicit Entry & 1-Line Gate 0**: Load only on explicit OpenSpec, change gating, routing, `迭代优化skill`, or archive/distillation requests. Classify the request in one line (`Track 1`, `Track 2`, or `Track 3`, satisfying `CCG-014` Gate 0) and load only the matching reference row for the current decision.
+2. **Track 1 · Read-Only**: Q&A, read-only diagnosis, and standalone read-only review (including explicit read-only `backend-architecture-review`) perform zero edits, emit zero workflow ceremony, and never silently persist standalone advisory files to disk.
+3. **Track 2 · Direct Change & Local Restoration (`CCG-004` via `references/direct-change-rule.md`)**: Localized internal bugfixes restoring intended behavior, low-impact non-protected config tweaks, typo/comment/formatting edits, non-contractual docs, and existing-behavior tests go directly to root-cause fix + regression test + `/autoloop` (`scripts/autoloop_ctl.py` / `scripts/gov_runner.py` + `references/autoloop-req-acceptance.md` including non-AGY copyable Review Prompt fallback + `references/autoloop-review-hunt.md`), without standalone Plans, Preflight JSONs, or 12-part forms.
+4. **Track 3 · Major Gate (`references/openspec-decision-rule.md`)**: Every new capability, architecture/pattern change, behavior-changing performance change, security/permission change, public/operator-visible behavior or migration, API/schema/data lifecycle change, broad refactor, runtime control flow/routing/tool-exposure change, or skill workflow change follows:
+   - Single-page **Four Hard Anchors** OpenSpec proposal (`references/proposal-workflow.md`; Proposal Review = `CCG-004` Preflight Review) validated via `openspec validate <change-id> --strict`;
+   - Hard stop for explicit user approval (`已批准 <change-id>`) before any governed/production edit;
+   - `Single Cohesive Batch` execution by default with inline RED-to-GREEN proof (splitting only on real phase/module boundaries);
+   - Fresh verification (anti-mock real-chain honesty), independent read-only Final Review `PASS`, learning closeout (`references/completion-and-evidence.md#learning-enforcement`) when triggered, task reconciliation, OpenSpec archive, and post-archive `openspec validate --specs --strict`.
+5. **Cold Legacy Handoff & Resume**: Historical schema-6 Handoff / schema-2 evidence manifests and lazy `docs/agent-collab/<change-id>/status.md` resume checks remain mechanically supported by `scripts/legacy_handoff_validator.py` and `scripts/next_action.py`, with historical prose archived under `docs/legacy-v1/`.
