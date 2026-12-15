@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -1438,6 +1439,82 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
             all_res = json.loads(buf_all.getvalue())
             self.assertEqual(all_res["targets"], ["codex", "pi", "grok-cli"])
             self.assertEqual(all_res["not_applicable_targets"], ["antigravity-cli"])
+
+
+class AutoloopMatchStaleFilterTests(unittest.TestCase):
+    def test_match_skips_missing_workdir_and_expired_reqs_while_preserving_fresh_and_opt_in(self):
+        ctl = _load_module("autoloop_ctl_stale", ROOT / "scripts/autoloop_ctl.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            req_dir = proj / "docs" / "req"
+            req_dir.mkdir(parents=True)
+            valid_dir = proj / "sub"
+            valid_dir.mkdir()
+
+            missing_dir = Path(tmp) / "removed-worktree" / "app"
+            stale_missing = req_dir / "2026-12-15-missing-wt.md"
+            stale_missing.write_text(
+                "---\n"
+                "req_id: 2026-12-15-missing-wt\n"
+                "status: ready\n"
+                f'verify_cmd: "cd {missing_dir} && echo ok"\n'
+                "---\n\n# Missing worktree\n\n## 验收标准\n\n- ok\n",
+                encoding="utf-8",
+            )
+
+            stale_old = req_dir / "2026-11-01-old-req.md"
+            stale_old.write_text(
+                "---\n"
+                "req_id: 2026-11-01-old-req\n"
+                "status: ready\n"
+                'verify_cmd: "cd \\"$HOME/some-var-path\\" && echo ok"\n'
+                "---\n\n# Old req\n\n## 验收标准\n\n- ok\n",
+                encoding="utf-8",
+            )
+            old_ts = time.time() - 12 * 86400
+            os.utime(stale_old, (old_ts, old_ts))
+
+            orig_index = ctl.INDEX_FILE
+            ctl.INDEX_FILE = Path(tmp) / "index.json"
+            try:
+                # 1. Both candidates are stale -> fallback to DISTILL_FROM_CURRENT_SESSION with skipped_stale details
+                res_none = ctl.match_project_req(proj)
+                self.assertFalse(res_none["matched"])
+                self.assertEqual(res_none["fallback"], "DISTILL_FROM_CURRENT_SESSION")
+                skipped_ids = {item["req_id"]: item["reasons"] for item in res_none.get("skipped_stale", [])}
+                self.assertIn("2026-12-15-missing-wt", skipped_ids)
+                self.assertTrue(any("missing_verify_workdir" in r for r in skipped_ids["2026-12-15-missing-wt"]))
+                self.assertIn("2026-11-01-old-req", skipped_ids)
+                self.assertTrue(any("expired_mtime" in r for r in skipped_ids["2026-11-01-old-req"]))
+                # Variable-containing cd path must NOT trigger missing_verify_workdir false positive
+                self.assertFalse(any("missing_verify_workdir" in r for r in skipped_ids["2026-11-01-old-req"]))
+
+                # 2. --include-stale opt-in still returns newest non-terminal req
+                res_inc = ctl.match_project_req(proj, include_stale=True)
+                self.assertTrue(res_inc["matched"])
+                self.assertEqual(res_inc["req_id"], "2026-12-15-missing-wt")
+
+                # 3. Adding a fresh valid req with existing cd path skips stale ones and matches fresh req
+                fresh_req = req_dir / "2026-12-15-fresh-valid.md"
+                fresh_req.write_text(
+                    "---\n"
+                    "req_id: 2026-12-15-fresh-valid\n"
+                    "status: ready\n"
+                    f'verify_cmd: "cd {valid_dir} && echo ok"\n'
+                    "---\n\n# Fresh valid\n\n## 验收标准\n\n- ok\n",
+                    encoding="utf-8",
+                )
+                # Ensure stale_missing has newer mtime than fresh_req so skip-and-continue is exercised
+                future_ts = time.time() + 5
+                os.utime(stale_missing, (future_ts, future_ts))
+
+                res_fresh = ctl.match_project_req(proj)
+                self.assertTrue(res_fresh["matched"])
+                self.assertEqual(res_fresh["req_id"], "2026-12-15-fresh-valid")
+                self.assertEqual(len(res_fresh.get("skipped_stale", [])), 1)
+                self.assertEqual(res_fresh["skipped_stale"][0]["req_id"], "2026-12-15-missing-wt")
+            finally:
+                ctl.INDEX_FILE = orig_index
 
 
 if __name__ == "__main__":

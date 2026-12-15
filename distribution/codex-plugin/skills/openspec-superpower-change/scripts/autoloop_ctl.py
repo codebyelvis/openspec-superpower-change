@@ -107,6 +107,10 @@ LAUNCHD_LABEL = f"gui/{os.getuid()}/agent-autoloop"
 SAFE_SLUG = re.compile(r"[^a-zA-Z0-9\u4e00-\u9fff_-]+")
 SAFE_CHANGE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
 TERMINAL_REQ_STATUSES = frozenset({"passed", "done", "archived", "cancelled", "canceled"})
+DEFAULT_MATCH_STALE_DAYS = 7.0
+CD_ABS_PATH_RE = re.compile(
+    r"""(?:^|[;&|]\s*)cd\s+(?:"(/[^"\n]+)"|'(/[^'\n]+)'|(/[^\s;&|"'()]+))"""
+)
 IGNORED_REQ_FILENAMES = frozenset({"readme.md", "index.md", "template.md"})
 VALID_VERIFY_MODES = frozenset({"", "auto", "real", "unit"})
 REAL_CHAIN_DEMAND_RE = re.compile(
@@ -627,14 +631,95 @@ def _extract_openspec_verify_cmds(ch_dir: Path) -> list[str]:
     return found
 
 
-def match_project_req(cwd: Path) -> dict:
+def _resolve_match_stale_days(override: float | None = None) -> float:
+    if override is not None:
+        return float(override)
+    raw = (os.environ.get("AUTOLOOP_MATCH_STALE_DAYS") or "").strip()
+    if not raw:
+        return DEFAULT_MATCH_STALE_DAYS
+    try:
+        return float(raw)
+    except ValueError:
+        return DEFAULT_MATCH_STALE_DAYS
+
+
+def _assess_req_staleness(
+    req_path: Path,
+    verify_cmd: str,
+    *,
+    stale_days: float,
+    now_ts: float | None = None,
+) -> tuple[list[str], float]:
+    now = time.time() if now_ts is None else now_ts
+    try:
+        age_days = max(0.0, (now - req_path.stat().st_mtime) / 86400.0)
+    except OSError:
+        age_days = 0.0
+    reasons: list[str] = []
+    if stale_days > 0 and age_days > stale_days:
+        reasons.append(f"expired_mtime:{age_days:.1f}d>{stale_days:g}d")
+    seen_dirs: set[str] = set()
+    for m in CD_ABS_PATH_RE.finditer(verify_cmd or ""):
+        raw_dir = m.group(1) or m.group(2) or m.group(3) or ""
+        if not raw_dir or raw_dir in seen_dirs:
+            continue
+        if any(ch in raw_dir for ch in ("$", "*", "?", "[", "{", "~")):
+            continue
+        seen_dirs.add(raw_dir)
+        if not Path(raw_dir).is_dir():
+            reasons.append(f"missing_verify_workdir:{raw_dir}")
+    return reasons, round(age_days, 2)
+
+
+def match_project_req(
+    cwd: Path,
+    *,
+    stale_days: float | None = None,
+    include_stale: bool = False,
+) -> dict:
     cwd = cwd.resolve()
+    eff_stale_days = _resolve_match_stale_days(stale_days)
+    now_ts = time.time()
+    skipped_stale: list[dict] = []
+    seen_req_paths: set[str] = set()
+
+    def _check_candidate(cand_path: Path, source: str) -> dict | None:
+        resolved_str = str(cand_path.resolve())
+        if resolved_str in seen_req_paths:
+            return None
+        seen_req_paths.add(resolved_str)
+        parsed = parse_req_markdown(cand_path)
+        if parsed["status"].strip().lower() in TERMINAL_REQ_STATUSES:
+            return None
+        if not include_stale:
+            reasons, age_days = _assess_req_staleness(
+                cand_path,
+                str(parsed.get("verify_cmd") or ""),
+                stale_days=eff_stale_days,
+                now_ts=now_ts,
+            )
+            if reasons:
+                skipped_stale.append(
+                    {
+                        "req_path": resolved_str,
+                        "req_id": parsed.get("req_id", ""),
+                        "source": source,
+                        "age_days": age_days,
+                        "reasons": reasons,
+                    }
+                )
+                return None
+        out = {"matched": True, "source": source, **parsed}
+        if skipped_stale:
+            out["skipped_stale"] = skipped_stale
+        return out
+
     idx = load_index().get(str(cwd)) or {}
     pinned = idx.get("active_req_path")
     if pinned and Path(pinned).is_file():
-        parsed = parse_req_markdown(Path(pinned))
-        if parsed["status"].strip().lower() not in TERMINAL_REQ_STATUSES:
-            return {"matched": True, "source": "project_index", **parsed}
+        hit = _check_candidate(Path(pinned), "project_index")
+        if hit is not None:
+            return hit
 
     req_dir = default_req_dir(cwd)
     if req_dir.is_dir():
@@ -642,9 +727,9 @@ def match_project_req(cwd: Path) -> dict:
         for cand in candidates:
             if cand.name.lower() in IGNORED_REQ_FILENAMES:
                 continue
-            parsed = parse_req_markdown(cand)
-            if parsed["status"].strip().lower() not in TERMINAL_REQ_STATUSES:
-                return {"matched": True, "source": "docs_req_dir", **parsed}
+            hit = _check_candidate(cand, "docs_req_dir")
+            if hit is not None:
+                return hit
 
     changes_dir = cwd / "openspec" / "changes"
     if changes_dir.is_dir():
@@ -677,9 +762,11 @@ def match_project_req(cwd: Path) -> dict:
                 result["extracted_test_cmds"] = extra_cmds
             else:
                 result["verify_argv"] = ["openspec", "validate", ch_dir.name, "--strict"]
+            if skipped_stale:
+                result["skipped_stale"] = skipped_stale
             return result
 
-    return {
+    fallback_out: dict = {
         "matched": False,
         "cwd": str(cwd),
         "expected_req_dir": str(req_dir),
@@ -689,6 +776,9 @@ def match_project_req(cwd: Path) -> dict:
             "criteria from the current session conversation, persist via `autoloop_ctl.py init-req`, then run."
         ),
     }
+    if skipped_stale:
+        fallback_out["skipped_stale"] = skipped_stale
+    return fallback_out
 
 
 def worker_name() -> str:
@@ -1161,6 +1251,17 @@ def main() -> int:
 
     p_match = sub.add_parser("match", help="Auto-match pending docs/req/*.md or active OpenSpec change for --cwd")
     p_match.add_argument("--cwd", default=os.getcwd(), help="Target project directory")
+    p_match.add_argument(
+        "--stale-days",
+        type=float,
+        default=None,
+        help="Max age in days for non-terminal docs/req/*.md before auto-skipping (<=0 disables age filter)",
+    )
+    p_match.add_argument(
+        "--include-stale",
+        action="store_true",
+        help="Include stale/missing-workdir requirements instead of auto-skipping them",
+    )
 
     p_run = sub.add_parser("run", help="Run governed background verification + independent read-only review")
     p_run.add_argument("--cwd", default=os.getcwd(), help="Target project directory")
@@ -1191,7 +1292,17 @@ def main() -> int:
     if args.sub == "update-scope":
         return cmd_update_scope(args)
     if args.sub == "match":
-        print(json.dumps(match_project_req(Path(args.cwd)), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                match_project_req(
+                    Path(args.cwd),
+                    stale_days=args.stale_days,
+                    include_stale=bool(args.include_stale),
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
     if args.sub == "run":
         return cmd_run(args)
