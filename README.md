@@ -18,14 +18,14 @@ Ordinary questions, standalone read-only reviews, and everyday unconstrained edi
 
 - **Frontier-lean entry & Anti-Bloat Budget Gate**: `SKILL.md` (`<= 120` lines / `<= 6,500` B), `8` portable `references/*.md` (`7` v2 core + `1` `CCG v7` SSOT, `<= 1,000` lines total), and `scripts/validate_core_gates.py` (`<= 1,200` lines) are mechanically enforced across repository, generated Codex plugin, and synced runtime roots.
 - **Bidirectional Invariant Defense (`INVARIANT_ANCHORS` + `LEGACY_V1_INVENTORY`)**: `scripts/validate_core_gates.py` positively verifies exact visible tokens for all **12 `NON_RETIRABLE_INVARIANTS`** inside owned Markdown sections (rejecting HTML-comment or code-fence decoys), enforces active link integrity across `SKILL.md`, `references/*.md`, and `templates/*.md`, and unconditionally validates `docs/legacy-v1/` archive inventory (`20` references + `3` templates) & append-only `BACKLOG.md` `sim-retirement` records.
-- **Built-in `/autoloop` & `pre-mr` deterministic gate**: Zero-arg requirement matching (`match`) or session distillation (`init-req`), `allowed_paths` out-of-workspace scope lock, mechanical real-chain anti-mock verification (`verify_mode: auto|real|unit`), host process-group isolation (`start_new_session=True` + `os.killpg`), deterministic vetoes, credential/PEM redaction, non-collapsing `failure_signature`, data-access fast escalation (`mapper/dao/repository/connector`), 5 conditional hunt lenses, and workspace-fingerprint-verified `agy-readonly-review` (with copyable Review Prompt fallback on non-AGY runtimes).
+- **Built-in `/autoloop` & dual-blind `pre-mr` deterministic gate**: Zero-arg requirement matching (`match` with `--stale-days`/`--include-stale` mechanical `skipped_stale` filtering) or session distillation (`init-req`), `allowed_paths` out-of-workspace scope lock, mechanical real-chain anti-mock verification (`verify_mode: auto|real|unit`), host process-group isolation (`start_new_session=True` + `os.killpg`), deterministic vetoes, credential/PEM redaction, non-collapsing `failure_signature`, high-risk path & SQL-diff fast escalation (`mapper/dao/repository/connector/gateway/executor`), 8 conditional hunt lenses (`5` core + `3` extended Pre-MR invariant lenses + Post-Fix Counterfactual Closure), dual-blind + adversarial Arbiter `pre-mr` review (`scripts/pre_mr_review.py`, `--pre-mr-mode auto|dual|single`, pre-indexed `consumer_refs_manifest.json`, repo fact-source grounding, `confidence >= 80` blocking gate, Fail-Closed `govpi` deployment, 60m daemon timeout, sticky & `exit 0` JSON rate-limit fallback), and workspace-fingerprint-verified `agy-readonly-review` (with copyable Review Prompt fallback on non-AGY runtimes).
 - **Native `CCG v7` alignment & 4-CLI transactional sync**: Aligns `CCG v7` (`CCG-001..CCG-016`) natively with Three-Track Routing (`CCG-004`/`CCG-014`), separates cross-CLI external Handoff `Codex` `control-plane` ownership from single-session local governed execution (`CCG-001`), aligns `CCG-007` with audited `not-applicable` exclusions and independent Final Review, and syncs via allowlisted `scripts/validate_cross_cli_sync.py`.
 - **Cold-path Schema-6 Handoff & Resume Compatibility**: Historical external Handoff and lazy `status.md` resume validation remain mechanically preserved in `scripts/legacy_handoff_validator.py` and `scripts/next_action.py`, with legacy v1 reference prose archived under `docs/legacy-v1/`.
 
 ## Built-in `/autoloop` Closed-Loop & Pre-MR Gate
 
 ```bash
-# 1. Auto-match pending docs/req/*.md or active OpenSpec change
+# 1. Auto-match pending docs/req/*.md or active OpenSpec change (auto-skips stale >7d or missing-workdir reqs into skipped_stale; override via --stale-days / --include-stale)
 python3 scripts/autoloop_ctl.py match --cwd "$PWD"
 
 # 2. If unmatched, persist requirement & acceptance criteria distilled from the session
@@ -33,13 +33,13 @@ python3 scripts/autoloop_ctl.py init-req \
   --cwd "$PWD" --slug "<slug>" --title "<title>" \
   --summary "<scope & non-goals>" --cmd "<verify command>" --accept "<criteria>"
 
-# 3. Run default fast closed-loop (auto-escalates to -high + 5-lens hunt on .sql/auth/security/migration/mapper/dao/repository/connector)
+# 3. Run default fast closed-loop (auto-escalates to -high + conditional hunt lenses on .sql/auth/security/migration/mapper/dao/repository/connector/gateway/executor or SQL diff patterns)
 python3 scripts/autoloop_ctl.py run --cwd "$PWD"
 
-# 4. Run strict pre-mr signoff
+# 4. Run strict pre-mr signoff (dual-blind + adversarial Arbiter with 8 conditional hunt lenses; --pre-mr-mode auto|dual|single)
 python3 scripts/autoloop_ctl.py run \
   --cwd "$PWD" --base-ref "origin/<target_branch>" \
-  --commit-msg-file /private/tmp/commit_msg.txt --review-profile pre-mr
+  --commit-msg-file /private/tmp/commit_msg.txt --review-profile pre-mr --pre-mr-mode auto
 ```
 
 ## Architecture & Responsibility Map
@@ -48,7 +48,7 @@ python3 scripts/autoloop_ctl.py run \
 |---|---|---|
 | Local project rules | Repository constraints, review artifacts, commit conventions | Project `AGENTS.md` / local docs |
 | OpenSpec | Single authoritative change contract, scenarios, approval state, Four Hard Anchors | `openspec/`, `references/openspec-decision-rule.md`, `references/proposal-workflow.md` |
-| Daily `/autoloop` gate | Requirement match/distill, path scope lock, host verification, real-chain honesty, isolated read-only review | `scripts/autoloop_ctl.py`, `scripts/gov_runner.py`, `scripts/check_commit_text.py`, `references/autoloop-req-acceptance.md`, `references/autoloop-review-hunt.md` |
+| Daily `/autoloop` & `pre-mr` gate | Requirement match/distill, stale filter, path scope lock, host verification, real-chain honesty, isolated single/dual-blind + Arbiter read-only review | `scripts/autoloop_ctl.py`, `scripts/gov_runner.py`, `scripts/pre_mr_review.py`, `scripts/check_commit_text.py`, `references/autoloop-req-acceptance.md`, `references/autoloop-review-hunt.md` |
 | Completion, Evidence & Learning | Fresh verification, anti-mock honesty, Review closure, `Confirmation Lease`, `Learning Candidate Pipeline`, `Project Learning Closeout` (`#learning-enforcement`) | `references/completion-and-evidence.md` |
 | Self-Evolution & Cross-CLI Sync | Patch/Minor/Major gates, `#iteration-authorization`, SIM provenance retirement, S12 multi-model forward eval, 4-CLI sync & `CCG v7` | `references/self-evolution-rule.md`, `references/cross-cli-sync.md`, `references/shared-global-governance.md` |
 | Cold Legacy Handoff & Resume | Schema-6 Handoff, schema-2 evidence manifests, lazy `status.md` resume, advisory next-action | `scripts/legacy_handoff_validator.py`, `scripts/next_action.py`, `docs/legacy-v1/` |
@@ -62,17 +62,18 @@ python3 scripts/autoloop_ctl.py run \
 ├── SKILL.md                                  # v2.0 entry gate (<= 120 L / <= 6,500 B)
 ├── references/                               # 8 portable references (<= 1,000 L total)
 │   ├── openspec-decision-rule.md             # Track 3 OpenSpec boundary
-│   ├── proposal-workflow.md                  # Four Hard Anchors single-page proposal
-│   ├── autoloop-req-acceptance.md            # /autoloop contract + non-AGY prompt fallback
-│   ├── autoloop-review-hunt.md               # 5 conditional read-only hunt lenses
+│   ├── proposal-workflow.md                  # Four Hard Anchors proposal (Anchor-at-Ends, counterexamples, consumer symmetry)
+│   ├── autoloop-req-acceptance.md            # /autoloop contract (Bias-to-Execute) + non-AGY prompt fallback
+│   ├── autoloop-review-hunt.md               # 5 core + 3 extended Pre-MR conditional read-only hunt lenses
 │   ├── completion-and-evidence.md            # Evidence, anti-mock honesty, closure & #learning-enforcement
 │   ├── self-evolution-rule.md                # Change levels, #iteration-authorization, SIM & S12 gates
 │   ├── cross-cli-sync.md                     # 4-CLI sync & discovery checklist
 │   ├── shared-global-governance.md           # CCG v7 managed block (CCG-001..CCG-016)
 │   └── cross-cli-portable-manifest.json      # Portable allowlist manifest (version=7)
 ├── scripts/
-│   ├── autoloop_ctl.py                       # match / init-req / run / status / ensure / update-scope
-│   ├── gov_runner.py                         # host-side isolated verifier & reviewer runner
+│   ├── autoloop_ctl.py                       # match (stale filter) / init-req / run / status / ensure / update-scope
+│   ├── gov_runner.py                         # host-side isolated verifier & single/dual-blind review runner
+│   ├── pre_mr_review.py                      # dual-blind + adversarial Arbiter Pre-MR review engine
 │   ├── check_commit_text.py                  # portable commit & added-diff hygiene gate
 │   ├── next_action.py                        # read-only advisory transition query
 │   ├── validate_core_gates.py                # v2 invariant anchors, anti-bloat & SIM/S12 gate validator
