@@ -29,7 +29,7 @@ python3 "$SKILL_ROOT/scripts/autoloop_ctl.py" init-req \
 
 When the user triggers `/autoloop` or `/skill:autoloop` (even with **zero arguments** in a multi-slice session):
 - **Mandatory First Tool Call**: Do **not** ignore `/autoloop` due to prior-turn slice inertia (`"请回复继续"`). The first tool call MUST run `autoloop_ctl.py match --cwd "<active-worktree-or-pwd>"`.
-- **Action-Budget Exemption**: Explicit `/autoloop` exempts the run from intermediate `G3` 40-action pause checkpoints; continue across remaining authorized slices until `autoloop_ctl.py run` completes (`PASS`, 2-round repair breaker, or a genuine blocker).
+- **Continuous Execution & Bias-to-Execute**: Within authorized scope, continue across slices without artificial step-count pauses until `autoloop_ctl.py run` reaches `PASS`, the 2-round repair breaker, or one of the 5 hard confirmation redlines (zero context with no valid pending req, external/irreversible side effects, protected client/scope-expansion boundaries, irreversible schema/API break without a recommended path, or static tool-policy `deny` where you stop once with a minimal copyable command block). When a prior turn already presented a recommended option, zero-arg `/autoloop` adopts the primary recommendation (`--assumptions` audited) and silently ignores unrelated or `skipped_stale` legacy reqs.
 
 ### Step 1: Auto-Match Pending Contract (`match`)
 Run:

@@ -20,6 +20,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -100,11 +101,36 @@ HIGH_RISK_SEGMENTS = frozenset(
         "repositories",
         "connector",
         "connectors",
+        "transaction",
+        "transactions",
+        "snapshot",
+        "snapshots",
+        "idempotency",
+        "context",
+        "query",
     }
 )
 # Conservative prefix/suffix trade-off: e.g. author_profile.py or generic *dao/*mapper stems may also escalate to -high (safe extra compute, zero false-PASS risk).
 HIGH_RISK_STEM_PREFIXES = ("auth", "security", "permission", "migration")
-HIGH_RISK_STEM_SUFFIXES = ("mapper", "dao", "repository", "connector")
+HIGH_RISK_STEM_SUFFIXES = (
+    "mapper",
+    "dao",
+    "repository",
+    "connector",
+    "gateway",
+    "executor",
+    "transaction",
+    "snapshot",
+    "guard",
+    "worker",
+    "scheduler",
+)
+HIGH_RISK_DIFF_SIGNAL_RE = re.compile(
+    r"(?:@Transactional\b|\bTransactionTemplate\b|\bREPEATABLE_READ\b|\bSERIALIZABLE\b"
+    r"|\bFOR\s+UPDATE\b|\bidempotency\b|\bwatermark\b|\bsnapshot[_]?[Vv]ersion\b"
+    r"|\bSELECT\b[^\n]{0,120}\bFROM\b)",
+    re.IGNORECASE,
+)
 NON_BUSINESS_SEGMENTS = frozenset({"docs", "doc", "test", "tests", "__tests__", "fixtures"})
 MODEL_FALLBACK_ERR_RE = re.compile(
     r"(quota|\b429\b|RESOURCE_EXHAUSTED|unavailable|\b503\b|capacity"
@@ -238,6 +264,52 @@ def _detect_escalated_paths_from_changed_file(changed_txt: Path) -> list[str]:
             ):
                 matched.append(rel)
     return sorted(set(matched))
+
+
+def _detect_escalated_paths_from_diff(raw: Path) -> list[str]:
+    """Detect high-risk business paths via diff content signals (SQL, tx isolation, idempotency keys)."""
+    matched: set[str] = set()
+    for fname in ("git.diff.patch", "git.working_diff.patch", "git.branch_diff.patch"):
+        pf = raw / fname
+        if not pf.is_file():
+            continue
+        cur_file = ""
+        cur_is_business = False
+        for line in pf.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("diff --git "):
+                parts = line.split()
+                cur_file = parts[-1][2:] if len(parts) >= 4 and parts[-1].startswith("b/") else ""
+                segs = [s.lower() for s in cur_file.replace("\\", "/").split("/") if s]
+                cur_is_business = (
+                    bool(cur_file)
+                    and not cur_file.lower().endswith((".md", ".txt", ".rst"))
+                    and not any(s in NON_BUSINESS_SEGMENTS for s in segs)
+                )
+                continue
+            if not cur_is_business or not line.startswith("+") or line.startswith("+++"):
+                continue
+            if HIGH_RISK_DIFF_SIGNAL_RE.search(line[1:]):
+                matched.add(cur_file)
+    return sorted(matched)
+
+
+def _load_pre_mr_engine(batch: dict | None = None):
+    candidates: list[Path] = []
+    if isinstance(batch, dict):
+        cand = str(batch.get("pre_mr_engine") or "").strip()
+        if cand:
+            candidates.append(Path(cand).expanduser())
+    candidates.append(Path(__file__).resolve().parent / "pre_mr_review.py")
+    for engine_path in candidates:
+        if not engine_path.is_file():
+            continue
+        spec = importlib.util.spec_from_file_location("autoloop_pre_mr_review", engine_path)
+        if spec is None or spec.loader is None:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    return None
 
 
 def _path_glob_match(path: str, pattern: str) -> bool:
@@ -877,6 +949,7 @@ def _write_report_and_receipt(
     verify_error_excerpt: str = "",
     risk_escalated_paths: list[str] | None = None,
     real_chain_evidence_verified: bool | None = None,
+    pre_mr_execution: dict | None = None,
 ) -> None:
     ev_result = "pass" if passed else "fail"
     first_line = _extract_verdict_line(text)
@@ -923,6 +996,7 @@ def _write_report_and_receipt(
         "require_real_chain": bool(batch.get("require_real_chain", False)),
         "real_chain_evidence_verified": real_chain_evidence_verified,
         "veto_errors": veto_errors or [],
+        "pre_mr_execution": pre_mr_execution,
         "first_line": first_line,
         "report_path": str(ev / "report.md"),
         "report_sha256": sha(ev / "report.md"),
@@ -1129,7 +1203,10 @@ def launch(batch, a, run, attempt, resume, ev):
         effective_read_dirs = list(batch.get("extra_read_dirs") or [])
         require_real_chain = bool(batch.get("require_real_chain", False))
         if review_profile == "fast":
-            risk_escalated_paths = _detect_escalated_paths_from_changed_file(raw / "git.changed_files.txt")
+            risk_escalated_paths = sorted(
+                set(_detect_escalated_paths_from_changed_file(raw / "git.changed_files.txt"))
+                | set(_detect_escalated_paths_from_diff(raw))
+            )
             if risk_escalated_paths or require_real_chain:
                 if not batch.get("model_explicit", False):
                     effective_pi_cmd = _upgrade_cmd_model_to_high(
@@ -1170,6 +1247,7 @@ def launch(batch, a, run, attempt, resume, ev):
             ):
                 fallback_cmd = list(raw_fb) + tail_flags
         else:
+            dir_flags = []
             cmd = (
                 effective_pi_cmd
                 + ["--session-dir", str(raw / "pi-sessions")]
@@ -1177,10 +1255,45 @@ def launch(batch, a, run, attempt, resume, ev):
                 + [prompt]
             )
 
-    def _run_reviewer_once(run_cmd: list[str]) -> tuple[int, str | None, bool, list[str], str]:
-        (raw / "cli.argv.json").write_text(json.dumps(run_cmd, ensure_ascii=False, indent=2) + "\n")
+    def _extract_response_from_lines(loc_lines: list[str], loc_session: str | None) -> tuple[bool, str | None, str, str]:
+        if batch["mode"] == "stub":
+            return True, loc_session, "\n".join(l for l in loc_lines if not l.startswith(("STARTED", "SESSION:"))), ""
+        events = [ev_obj for ev_obj in (_safe_parse_json_line(l) for l in loc_lines) if ev_obj]
+        res_events = [e for e in events if e.get("event") == "result"]
+        if batch.get("reviewer_driver") == "agy" or res_events:
+            res_ev = res_events[-1] if res_events else {}
+            res_obj = res_ev.get("result") or {}
+            if res_obj.get("conversation_id"):
+                loc_session = res_obj["conversation_id"]
+            if not res_ev or res_obj.get("status") != "SUCCESS":
+                err_msg = res_obj.get("error") or f"status={res_obj.get('status')!r}"
+                return False, loc_session, "", err_msg
+            return True, loc_session, (res_obj.get("response") or "").strip(), ""
+        finals = [e["message"] for e in events if e.get("type") == "message_end" and e.get("message", {}).get("role") == "assistant"]
+        last = finals[-1] if finals else {}
+        if last.get("stopReason") != "stop":
+            err_msg = last.get("errorMessage") or f"stopReason={last.get('stopReason')!r}"
+            return False, loc_session, "", err_msg
+        return True, loc_session, "".join(c.get("text", "") for c in last.get("content", []) if c.get("type") == "text").strip(), ""
+
+    active_procs: set[subprocess.Popen] = set()
+    active_procs_lock = threading.Lock()
+    meta_started_lock = threading.Lock()
+    meta_started_emitted = False
+
+    def _run_cli_cmd(
+        run_cmd: list[str],
+        *,
+        argv_file: Path,
+        stdout_file: Path,
+        stderr_file: Path,
+        emit_meta_on_start: bool = True,
+    ) -> tuple[int, str | None, bool, list[str], str]:
+        nonlocal meta_started_emitted
+        argv_file.write_text(json.dumps(run_cmd, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         loc_session, loc_started, loc_lines = None, False, []
-        with open(raw / "cli.stdout", "w") as out, open(raw / "cli.stderr", "w") as err_f:
+        in_main_thread = threading.current_thread() is threading.main_thread()
+        with open(stdout_file, "w", encoding="utf-8") as out, open(stderr_file, "w", encoding="utf-8") as err_f:
             try:
                 proc = subprocess.Popen(
                     run_cmd,
@@ -1195,13 +1308,20 @@ def launch(batch, a, run, attempt, resume, ev):
                 err_f.flush()
                 loc_code = 127 if isinstance(exc, FileNotFoundError) else 126
             else:
-                prev_cli_sigterm = signal.getsignal(signal.SIGTERM)
+                with active_procs_lock:
+                    active_procs.add(proc)
+                prev_cli_sigterm = None
+                if in_main_thread:
+                    prev_cli_sigterm = signal.getsignal(signal.SIGTERM)
 
-                def _forward_cli_sigterm(signum, _frame):
-                    _kill_proc_group(proc)
-                    raise SystemExit(128 + signum)
+                    def _forward_cli_sigterm(signum, _frame):
+                        with active_procs_lock:
+                            procs_snap = list(active_procs)
+                        for p_item in procs_snap:
+                            _kill_proc_group(p_item)
+                        raise SystemExit(128 + signum)
 
-                signal.signal(signal.SIGTERM, _forward_cli_sigterm)
+                    signal.signal(signal.SIGTERM, _forward_cli_sigterm)
                 try:
                     for line in proc.stdout:
                         out.write(line)
@@ -1223,70 +1343,263 @@ def launch(batch, a, run, attempt, resume, ev):
                                 hit = False
                         if hit and not loc_started:
                             loc_started = True
-                            meta(session=loc_session or a.session, started=True)
+                            if emit_meta_on_start:
+                                with meta_started_lock:
+                                    if not meta_started_emitted:
+                                        meta_started_emitted = True
+                                        meta(session=loc_session or a.session, started=True)
                     loc_code = proc.wait()
                 finally:
-                    signal.signal(signal.SIGTERM, prev_cli_sigterm)
-        loc_err = (raw / "cli.stderr").read_text(errors="replace")
+                    with active_procs_lock:
+                        active_procs.discard(proc)
+                    if in_main_thread and prev_cli_sigterm is not None:
+                        signal.signal(signal.SIGTERM, prev_cli_sigterm)
+        loc_err = stderr_file.read_text(encoding="utf-8", errors="replace")
         return loc_code, loc_session, loc_started, loc_lines, loc_err
 
-    code, session, started, lines, err = _run_reviewer_once(cmd)
-    if (
-        code != 0
-        and fallback_cmd is not None
-        and not GUARD_DENY_ERR_RE.search(err)
-        and MODEL_FALLBACK_ERR_RE.search(err)
-    ):
-        (raw / "cli.primary.stderr").write_text(err)
-        code, session, started, lines, err = _run_reviewer_once(fallback_cmd)
-    (raw / "cli.exit").write_text(f"{code}\n")
-    if code != 0:
-        if started and not batch.get("allow_rerun", False):
-            with open(ev / "report-abort.md", "a") as f:
-                f.write(f"# 执行中止报告\n\n- cli exit {code}: `{err.strip()[:500]}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
-            meta(session=session or a.session, started=True, finished=True)
-            print("执行中止：CLI 异常退出，已生成中止报告，禁止重跑", flush=True)
+    def _run_reviewer_once(run_cmd: list[str]) -> tuple[int, str | None, bool, list[str], str]:
+        return _run_cli_cmd(
+            run_cmd,
+            argv_file=raw / "cli.argv.json",
+            stdout_file=raw / "cli.stdout",
+            stderr_file=raw / "cli.stderr",
+            emit_meta_on_start=True,
+        )
+
+    pre_mr_execution: dict | None = None
+    use_dual_pre_mr = False
+    pre_mr_engine = None
+    if batch["mode"] != "stub" and review_profile == "pre-mr":
+        req_pre_mr_mode = str(batch.get("pre_mr_mode") or "").strip().lower()
+        pre_mr_engine = _load_pre_mr_engine(batch)
+        if pre_mr_engine is None and req_pre_mr_mode in ("auto", "dual"):
+            missing_err = (
+                f"Pre-MR 双路审查引擎缺失（pre_mr_mode={req_pre_mr_mode}，未找到 pre_mr_review.py），"
+                "按 Fail-Closed 策略中止，禁止静默降级为单路审查"
+            )
+            fail_sig = _compute_failure_signature("setup_or_env_error", 127, missing_err)
+            fail_text = "\n".join(
+                [
+                    "AUTOLOOP_VERDICT: FAIL",
+                    "",
+                    "Pre-MR 引擎部署校验未通过（未启动只读审查 CLI）：",
+                    "- failure_kind: `setup_or_env_error`",
+                    f"- failure_signature: `{fail_sig}`",
+                    f"- {missing_err}",
+                ]
+            )
+            _write_report_and_receipt(
+                batch=batch,
+                ev=ev,
+                raw=raw,
+                run=run,
+                attempt=attempt,
+                session=None,
+                v_code=v_code,
+                readonly_ok=True,
+                passed=False,
+                text=fail_text,
+                cli_launched=False,
+                veto_errors=[missing_err],
+                failure_kind="setup_or_env_error",
+                failure_signature=fail_sig,
+                risk_escalated_paths=risk_escalated_paths,
+                pre_mr_execution={
+                    "requested_mode": req_pre_mr_mode,
+                    "effective_mode": "engine_missing_fail_closed",
+                    "reason": "pre_mr_review.py_not_found",
+                },
+            )
+            meta(session=a.session, started=True, finished=True)
+            print("报告已交付：治理结论见 report.md（AUTOLOOP_VERDICT: FAIL）", flush=True)
             return 0
-        meta(session=session or a.session, started=started)
-        sys.stderr.write(err or f"cli exit {code}")
-        return code
-    if batch["mode"] == "stub":
-        text = "\n".join(l for l in lines if not l.startswith(("STARTED", "SESSION:")))
+        if pre_mr_engine is not None:
+            manifest_files = pre_mr_engine.parse_changed_files_manifest(raw / "git.changed_files.txt")
+            use_dual_pre_mr, dual_reason = pre_mr_engine.should_use_dual_pre_mr(
+                req_pre_mr_mode, manifest_files
+            )
+            pre_mr_execution = {
+                "requested_mode": req_pre_mr_mode or "legacy_single",
+                "effective_mode": "dual-arbiter" if use_dual_pre_mr else "single",
+                "reason": dual_reason,
+                "changed_file_count": len(manifest_files),
+            }
+
+    if use_dual_pre_mr and pre_mr_engine is not None:
+        pre_mr_dir = raw / "pre-mr"
+        pre_mr_dir.mkdir(parents=True, exist_ok=True)
+        reviewer_base_cmd = list(batch.get("pre_mr_reviewer_pi_cmd") or effective_pi_cmd)
+        arbiter_base_cmd = list(batch.get("pre_mr_arbiter_pi_cmd") or effective_pi_cmd)
+        raw_fb_base = batch.get("fallback_pi_cmd") if isinstance(batch.get("fallback_pi_cmd"), list) else None
+        last_role_argv: list[str] = []
+        last_role_argv_lock = threading.Lock()
+        role_effective_base: dict[str, list[str]] = {}
+
+        prev_dual_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _forward_dual_sigterm(signum, _frame):
+            with active_procs_lock:
+                procs_snap = list(active_procs)
+            for p_item in procs_snap:
+                _kill_proc_group(p_item)
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, _forward_dual_sigterm)
+
+        def _build_role_cmd(base_cmd: list[str], role_prompt: str, role_resume: str | None) -> list[str]:
+            if batch.get("reviewer_driver") == "agy":
+                has_timeout = any(x == "--print-timeout" or x.startswith("--print-timeout=") for x in base_cmd)
+                timeout_flags = [] if has_timeout else ["--print-timeout", "900s"]
+                return (
+                    list(base_cmd)
+                    + timeout_flags
+                    + list(dir_flags)
+                    + (["--conversation", role_resume] if role_resume else [])
+                    + ["-p", role_prompt]
+                )
+            return (
+                list(base_cmd)
+                + ["--session-dir", str(pre_mr_dir / "pi-sessions")]
+                + (["--session", role_resume] if role_resume else [])
+                + [role_prompt]
+            )
+
+        def _invoke_role(
+            role: str,
+            role_prompt: str,
+            role_resume: str | None,
+            is_arbiter: bool,
+            fallback_prompt: str | None = None,
+        ) -> tuple[int, str | None, str, str]:
+            nonlocal last_role_argv
+            role_root = role.split("_supplement_", 1)[0]
+            default_base = arbiter_base_cmd if is_arbiter else reviewer_base_cmd
+            with last_role_argv_lock:
+                base_cmd = list(role_effective_base.get(role_root) or default_base)
+            role_cmd = _build_role_cmd(base_cmd, role_prompt, role_resume)
+            argv_p = pre_mr_dir / f"{role}.argv.json"
+            out_p = pre_mr_dir / f"{role}.stdout"
+            err_p = pre_mr_dir / f"{role}.stderr"
+            r_code, r_sess, _r_started, r_lines, r_err = _run_cli_cmd(
+                role_cmd, argv_file=argv_p, stdout_file=out_p, stderr_file=err_p, emit_meta_on_start=True
+            )
+            used_cmd = role_cmd
+            ok_resp, parsed_sess, resp_text, resp_err = (
+                _extract_response_from_lines(r_lines, r_sess) if r_code == 0 else (False, r_sess, "", r_err)
+            )
+            err_signal = r_err if r_code != 0 else resp_err
+            can_fallback = (
+                raw_fb_base
+                and not batch.get("model_explicit", False)
+                and _extract_model_arg(raw_fb_base).lower() != _extract_model_arg(base_cmd).lower()
+                and not GUARD_DENY_ERR_RE.search(err_signal)
+                and bool(MODEL_FALLBACK_ERR_RE.search(err_signal))
+            )
+            if (r_code != 0 or not ok_resp) and can_fallback:
+                (pre_mr_dir / f"{role}.primary.stderr").write_text(err_signal, encoding="utf-8")
+                fb_prompt_eff = fallback_prompt or role_prompt
+                fb_role_cmd = _build_role_cmd(raw_fb_base, fb_prompt_eff, None)
+                r_code, r_sess, _r_started, r_lines, r_err = _run_cli_cmd(
+                    fb_role_cmd, argv_file=argv_p, stdout_file=out_p, stderr_file=err_p, emit_meta_on_start=True
+                )
+                used_cmd = fb_role_cmd
+                with last_role_argv_lock:
+                    role_effective_base[role_root] = list(raw_fb_base)
+                ok_resp, parsed_sess, resp_text, resp_err = (
+                    _extract_response_from_lines(r_lines, r_sess) if r_code == 0 else (False, r_sess, "", r_err)
+                )
+            (pre_mr_dir / f"{role}.exit").write_text(f"{r_code}\n", encoding="utf-8")
+            if is_arbiter or not last_role_argv:
+                with last_role_argv_lock:
+                    last_role_argv = list(used_cmd)
+            if r_code != 0:
+                return r_code, r_sess, "", r_err
+            if not ok_resp:
+                return 4, parsed_sess, "", f"assistant error: {resp_err}"
+            return 0, parsed_sess, resp_text, ""
+
+        default_hunt = Path(__file__).resolve().parent.parent / "references" / "autoloop-review-hunt.md"
+        if not default_hunt.is_file():
+            default_hunt = Path(__file__).resolve().parent / "review-hunt.md"
+        hunt_ref_str = (batch.get("hunt_ref") or "").strip() or str(default_hunt)
+
+        try:
+            dual_res = pre_mr_engine.run_dual_pre_mr_review(
+                batch_id=batch["batch_id"],
+                raw=raw,
+                work_cwd=Path(work_cwd),
+                req_path=str(batch.get("req_path") or ""),
+                accept_text=str(batch.get("accept_text") or ""),
+                hunt_ref=hunt_ref_str,
+                snap_meta=snap_meta,
+                require_real_chain=require_real_chain,
+                invoke_role=_invoke_role,
+                user_constraints=str(batch.get("user_constraints") or ""),
+                agent_assumptions=str(batch.get("agent_assumptions") or ""),
+                scope_update_note=str(batch.get("scope_update_note") or ""),
+            )
+        finally:
+            signal.signal(signal.SIGTERM, prev_dual_sigterm)
+
+        # Keep attempt-1/cli.argv.json and cli.exit populated for Review Model Router & existing telemetry
+        summary_argv = last_role_argv or _build_role_cmd(arbiter_base_cmd, "(dual-arbiter pre-mr review)", None)
+        (raw / "cli.argv.json").write_text(json.dumps(summary_argv, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        code = int(dual_res.get("cli_code") or 0)
+        err = str(dual_res.get("cli_err") or "")
+        session = dual_res.get("session")
+        started = meta_started_emitted
+        text = str(dual_res.get("text") or "").strip()
+        (raw / "cli.exit").write_text(f"{code}\n", encoding="utf-8")
+        (raw / "cli.stderr").write_text(err, encoding="utf-8")
+        if pre_mr_execution is not None:
+            pre_mr_execution["coverage_summary"] = dual_res.get("coverage_summary")
+        if code != 0:
+            if started and not batch.get("allow_rerun", False):
+                with open(ev / "report-abort.md", "a", encoding="utf-8") as f:
+                    f.write(f"# 执行中止报告\n\n- pre-mr dual cli exit {code}: `{err.strip()[:500]}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
+                meta(session=session or a.session, started=True, finished=True)
+                print("执行中止：Pre-MR 双路审查 CLI 异常退出，已生成中止报告，禁止重跑", flush=True)
+                return 0
+            meta(session=session or a.session, started=started)
+            sys.stderr.write(err or f"pre-mr cli exit {code}")
+            return code
     else:
-        events = [ev_obj for ev_obj in (_safe_parse_json_line(l) for l in lines) if ev_obj]
-        res_events = [e for e in events if e.get("event") == "result"]
-        if batch.get("reviewer_driver") == "agy" or res_events:
-            res_ev = res_events[-1] if res_events else {}
-            res_obj = res_ev.get("result") or {}
-            if res_obj.get("conversation_id"):
-                session = res_obj["conversation_id"]
-            if not res_ev or res_obj.get("status") != "SUCCESS":
-                err_msg = res_obj.get("error") or f"status={res_obj.get('status')!r}"
-                if not batch.get("allow_rerun", False):
-                    with open(ev / "report-abort.md", "a") as f:
-                        f.write(f"# 执行中止报告\n\n- assistant error: `{err_msg}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
-                    meta(session=session or a.session, started=True, finished=True)
-                    print(f"执行中止：模型未正常完成（{err_msg[:120]}），禁止重跑", flush=True)
-                    return 0
-                meta(session=session, started=started)
-                sys.stderr.write(f"BLOCKED: assistant status != SUCCESS ({err_msg})")
-                return 4
-            text = (res_obj.get("response") or "").strip()
-        else:
-            finals = [e["message"] for e in events if e.get("type") == "message_end" and e.get("message", {}).get("role") == "assistant"]
-            last = finals[-1] if finals else {}
-            if last.get("stopReason") != "stop":
-                err_msg = last.get("errorMessage") or f"stopReason={last.get('stopReason')!r}"
-                if not batch.get("allow_rerun", False):
-                    with open(ev / "report-abort.md", "a") as f:
-                        f.write(f"# 执行中止报告\n\n- assistant error: `{err_msg}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
-                    meta(session=session or a.session, started=True, finished=True)
-                    print(f"执行中止：模型未正常完成（{err_msg[:120]}），禁止重跑", flush=True)
-                    return 0
-                meta(session=session, started=started)
-                sys.stderr.write(f"BLOCKED: assistant stopReason != stop ({err_msg})")
-                return 4
-            text = "".join(c.get("text", "") for c in last.get("content", []) if c.get("type") == "text").strip()
+        code, session, started, lines, err = _run_reviewer_once(cmd)
+        ok_resp, session, text, err_msg = (
+            _extract_response_from_lines(lines, session) if code == 0 else (False, session, "", err)
+        )
+        err_signal = err if code != 0 else err_msg
+        if (
+            (code != 0 or not ok_resp)
+            and fallback_cmd is not None
+            and not GUARD_DENY_ERR_RE.search(err_signal)
+            and MODEL_FALLBACK_ERR_RE.search(err_signal)
+        ):
+            (raw / "cli.primary.stderr").write_text(err_signal, encoding="utf-8")
+            code, session, started, lines, err = _run_reviewer_once(fallback_cmd)
+            if code == 0:
+                ok_resp, session, text, err_msg = _extract_response_from_lines(lines, session)
+        (raw / "cli.exit").write_text(f"{code}\n")
+        if code != 0:
+            if started and not batch.get("allow_rerun", False):
+                with open(ev / "report-abort.md", "a") as f:
+                    f.write(f"# 执行中止报告\n\n- cli exit {code}: `{err.strip()[:500]}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
+                meta(session=session or a.session, started=True, finished=True)
+                print("执行中止：CLI 异常退出，已生成中止报告，禁止重跑", flush=True)
+                return 0
+            meta(session=session or a.session, started=started)
+            sys.stderr.write(err or f"cli exit {code}")
+            return code
+        if not ok_resp:
+            if not batch.get("allow_rerun", False):
+                with open(ev / "report-abort.md", "a") as f:
+                    f.write(f"# 执行中止报告\n\n- assistant error: `{err_msg}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
+                meta(session=session or a.session, started=True, finished=True)
+                print(f"执行中止：模型未正常完成（{err_msg[:120]}），禁止重跑", flush=True)
+                return 0
+            meta(session=session, started=started)
+            sys.stderr.write(f"BLOCKED: assistant error ({err_msg})")
+            return 4
     expected = batch.get("expected_resume")
     if expected and session != expected:
         with open(ev / "report-abort.md", "a") as f:
@@ -1343,6 +1656,7 @@ def launch(batch, a, run, attempt, resume, ev):
         verify_error_excerpt=verify_error_excerpt,
         risk_escalated_paths=risk_escalated_paths,
         real_chain_evidence_verified=real_chain_verified,
+        pre_mr_execution=pre_mr_execution,
     )
     meta(session=session, started=True, finished=True)
     print("报告已交付：治理结论见 report.md（" + first_line + "）", flush=True)

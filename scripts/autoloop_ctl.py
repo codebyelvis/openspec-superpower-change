@@ -10,6 +10,7 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 RUNNER_SRC = SCRIPTS_DIR / "gov_runner.py"
+PRE_MR_SRC = SCRIPTS_DIR / "pre_mr_review.py"
 CHECKER_SRC = SCRIPTS_DIR / "check_commit_text.py"
 _DEFAULT_HUNT = SCRIPTS_DIR.parent / "references" / "autoloop-review-hunt.md"
 HUNT_REF = _DEFAULT_HUNT if _DEFAULT_HUNT.is_file() else (SCRIPTS_DIR / "review-hunt.md")
@@ -39,7 +40,7 @@ def load_models_config() -> dict[str, str]:
         try:
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                for key in DEFAULT_MODELS:
+                for key in (*DEFAULT_MODELS, "pre_mr_reviewer", "pre_mr_arbiter"):
                     val = raw.get(key)
                     if isinstance(val, str) and val.strip():
                         merged[key] = val.strip()
@@ -808,6 +809,12 @@ def ensure_installed() -> dict:
         runner_dst.chmod(0o755)
         changed = True
 
+    pre_mr_dst = PLUG_DIR / "pre_mr_review.py"
+    if PRE_MR_SRC.is_file() and (not pre_mr_dst.is_file() or sha256_file(PRE_MR_SRC) != sha256_file(pre_mr_dst)):
+        shutil.copy2(PRE_MR_SRC, pre_mr_dst)
+        pre_mr_dst.chmod(0o755)
+        changed = True
+
     checker_dst = PLUG_DIR / "check_commit_text.py"
     if CHECKER_SRC.is_file() and (not checker_dst.is_file() or sha256_file(CHECKER_SRC) != sha256_file(checker_dst)):
         shutil.copy2(CHECKER_SRC, checker_dst)
@@ -834,7 +841,7 @@ def ensure_installed() -> dict:
         "worker": worker_name(),
         "use": "govpi",
         "access": "read",
-        "timeout": 15,
+        "timeout": 60,
     }
     desired_rule = {
         "name": "受控日常验收闭环",
@@ -1100,6 +1107,17 @@ def cmd_run(args) -> int:
     model_spec = (args.model or "").strip()
     if not model_spec:
         model_spec = models_cfg["pre_mr"] if review_profile == "pre-mr" else models_cfg["fast"]
+    pre_mr_mode = (getattr(args, "pre_mr_mode", "") or "auto").strip() if review_profile == "pre-mr" else ""
+    pre_mr_reviewer_spec = (
+        model_spec
+        if (args.model or "").strip()
+        else (str(models_cfg.get("pre_mr_reviewer") or "").strip() or models_cfg["pre_mr"])
+    )
+    pre_mr_arbiter_spec = (
+        model_spec
+        if (args.model or "").strip()
+        else (str(models_cfg.get("pre_mr_arbiter") or "").strip() or models_cfg["pre_mr"])
+    )
 
     setup = ensure_installed()
     batch_id = f"al-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -1152,6 +1170,13 @@ def cmd_run(args) -> int:
         "reviewer_driver": "agy",
         "extra_read_dirs": extra_read_dirs,
         "review_profile": review_profile,
+        "pre_mr_mode": pre_mr_mode,
+        "pre_mr_engine": str(PLUG_DIR / "pre_mr_review.py") if (PLUG_DIR / "pre_mr_review.py").is_file() else str(PRE_MR_SRC),
+        "req_path": str(req_path),
+        "accept_text": accept_text,
+        "user_constraints": user_constraints,
+        "agent_assumptions": agent_assumptions,
+        "scope_update_note": scope_update_note,
         "base_ref": (args.base_ref or "").strip(),
         "commit_msg_file": commit_msg_resolved,
         "commit_policy": commit_policy_resolved,
@@ -1182,6 +1207,8 @@ def cmd_run(args) -> int:
         "stop_cmd": AL_CMD + ["stop"],
         "pi_cmd": build_agy_cmd(model_spec),
         "escalated_pi_cmd": build_agy_cmd(models_cfg["fast_escalated"]),
+        "pre_mr_reviewer_pi_cmd": build_agy_cmd(pre_mr_reviewer_spec),
+        "pre_mr_arbiter_pi_cmd": build_agy_cmd(pre_mr_arbiter_spec),
         "fallback_pi_cmd": build_agy_cmd(models_cfg["fallback"]),
         "pi_prompt": prompt,
     }
@@ -1198,7 +1225,8 @@ def cmd_run(args) -> int:
         print(json.dumps({"batch_id": batch_id, "matched_req": str(req_path), "matched_source": matched_source, "agent_assumptions": agent_assumptions, "mode": "async", "verdict": "DISPATCHED", "setup": setup}, ensure_ascii=False, indent=2))
         return 0
 
-    deadline = time.time() + args.timeout + 120
+    review_wait_buffer = 2400 if (review_profile == "pre-mr" and pre_mr_mode != "single") else (960 if review_profile == "pre-mr" else 360)
+    deadline = time.time() + args.timeout + review_wait_buffer
     last = {}
     while time.time() < deadline:
         last = collect_result(batch_id)
@@ -1273,6 +1301,7 @@ def main() -> int:
     p_run.add_argument("--commit-policy", default="", help="Optional external commit policy JSON path")
     p_run.add_argument("--commit-profile", default="initial", help="Commit policy profile name (default: initial)")
     p_run.add_argument("--review-profile", choices=["", "fast", "pre-mr"], default="", help="Review tier: fast (default) or pre-mr")
+    p_run.add_argument("--pre-mr-mode", choices=["auto", "dual", "single"], default="auto", help="Pre-MR execution mode: auto (default: dual-blind+arbiter on business/multi-file diffs), dual, or single")
     p_run.add_argument("--model", default="", help="Reviewer provider/model[:thinking] (defaults to models.json / fast=gemini-4-neon:high, pre-mr=claude-opus-5-5:high)")
     p_run.add_argument("--timeout", type=int, default=600, help="Max verification timeout seconds")
     p_run.add_argument("--async", dest="async_mode", action="store_true", help="Dispatch and return batch_id immediately")

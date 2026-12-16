@@ -1,25 +1,25 @@
 # Proposal Workflow (Track 3 · Four Hard Anchors)
 
-Use this workflow whenever Track 3 (OpenSpec) is required. Treat artifact drafting as `proposal-only`—never edit governed or production code before explicit user approval.
+Use this workflow whenever Track 3 (OpenSpec) is required (**Anchor-at-Ends, Free-in-Middle**: lock the problem boundary and acceptance oracle upfront, leave internal implementation tactics unscripted). Treat artifact drafting as `proposal-only`—never edit governed or production code before explicit user approval.
 
 ## Pre-Alignment & Failure-Path Pre-Mortem
 
 1. Inspect existing `openspec/specs/`, active `openspec/changes/`, and affected code/docs first (avoid asking questions already answered in the repository).
-2. If scope, domain terminology, security, compatibility, data lifecycle, production authority, or testable acceptance has material ambiguity, align in plain language first (≤3 concrete questions at once, or clarify alternatives and record accepted decisions in `design.md`). Bounded reversible assumptions are allowed only when explicit in `proposal.md`/`design.md` and outside excluded boundaries.
-3. Before finalizing `design.md`, run a brief failure-path pre-mortem on affected boundaries (consumer symmetry, retry/idempotency, pagination/query bounds, rollback/compat).
+2. Restate the real goal, boundary constraints, and success oracle in plain language first. Ask at most **≤3 concrete questions** only for material ambiguity affecting business semantics, contracts, compatibility, security, data lifecycle, or production authority—always attach a recommended default, and never force A/B/C trivia choices on routine implementation tactics. Bounded reversible assumptions are allowed only when explicit in `proposal.md`/`design.md` and outside excluded boundaries.
+3. Before finalizing `design.md`, run a failure-path pre-mortem on affected boundaries (consumer symmetry, retry/idempotency, pagination/query bounds, rollback/compat). When state transitions, concurrency, retries, timeouts, or durable writes are touched, sketch a compact state flow with **2–3 `path:line`-anchored failure/race counterexamples**; when architectural or performance trade-offs cannot be settled on paper, compare runnable isolated prototypes before locking the contract.
 
 ## Single-Page Four-Hard-Anchor Contract
 
-Pick a short verb-led `change-id` under `openspec/changes/<change-id>/` and create:
+Pick a short verb-led `change-id` under `openspec/changes/<change-id>/` (or an external workbench `specs/<change-id>/` directory when the target repository forbids in-repo process docs) and create:
 
 - `proposal.md`: Why, What Changes, Impact, Approval Status (`change-id`, strict validation status, approval checklist).
 - `design.md` containing the **Four Hard Anchors** (serving directly as the executable Plan—no duplicate Superpowers plan or standalone Preflight JSON required):
   1. **Allowed & Forbidden File Scope**: exact editable files and explicit hard non-goals;
-  2. **Target Interfaces & Code Facts**: exact `path:line` evidence, contract/invariant anchors, and data/migration rules;
+  2. **Target Interfaces & Code Facts**: exact `path:line` evidence, contract/invariant anchors, **affected upstream/downstream consumer symmetry inventory**, and data/migration rules;
   3. **Cohesive Execution Batch**: default to a `Single Cohesive Batch` (split only for genuine multi-slice dependencies);
   4. **Exact Verification Commands & Pass/Fail Assertions**: exact runnable commands, counts, and rollback path.
 - `tasks.md`: ordered checklist covering proposal review, implementation batch, verification, independent review, sync (if portable), and archive.
-- `specs/<capability>/spec.md`: strict `ADDED` / `MODIFIED` / `REMOVED` delta requirements.
+- `specs/<capability>/spec.md`: strict `ADDED` / `MODIFIED` / `REMOVED` delta requirements (when in-repo `openspec/` is active).
 
 ## Validation, Review & Approval Stop
 
