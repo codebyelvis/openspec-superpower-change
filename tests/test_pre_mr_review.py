@@ -570,6 +570,105 @@ class PreMrReviewUnitTests(unittest.TestCase):
             rc2 = json.loads((ev2 / "run-904" / "receipt.json").read_text(encoding="utf-8"))
             self.assertEqual(rc2["verdict"], "PASS")
 
+    def test_triage_partition_validation_and_advisory_pass_rendering(self) -> None:
+        files = ["src/A.java", "src/B.java"]
+
+        # Invalid enum values fail schema validation so supplement retry catches malformed triage
+        bad_triage = _sample_candidate("src/A.java", 10, "P2", 85)
+        bad_triage.update({"introduced_by_mr": "unknown", "likelihood": "rare", "recommended_action": "ignore", "triage_reason": "   "})
+        bad_payload = _sample_blind_payload(files, [bad_triage])
+        val_bad = pre_mr.validate_blind_review(bad_payload, files)
+        self.assertFalse(val_bad["complete"])
+        err_blob = "\n".join(val_bad["errors"])
+        self.assertIn("introduced_by_mr invalid", err_blob)
+        self.assertIn("likelihood invalid", err_blob)
+        self.assertIn("recommended_action invalid", err_blob)
+        self.assertIn("triage_reason must be non-empty", err_blob)
+
+        # Partition policy:
+        # 1) P1 always blocks even if likelihood=very_low + defer_with_note
+        p1_low = {**_sample_candidate("src/A.java", 10, "P1", 92), "introduced_by_mr": "new", "likelihood": "very_low", "recommended_action": "defer_with_note", "triage_reason": "高危权限边界不能静默放过"}
+        # 2) P2 high/fix_now blocks
+        p2_high = {**_sample_candidate("src/A.java", 20, "P2", 88), "introduced_by_mr": "new", "likelihood": "high", "recommended_action": "fix_now", "triage_reason": "常规路径高发缺陷"}
+        # 3) P2 confirm_product blocks even if low likelihood
+        p2_confirm = {**_sample_candidate("src/A.java", 25, "P2", 86), "introduced_by_mr": "existing_new_path", "likelihood": "low", "recommended_action": "confirm_product", "triage_reason": "需人工确认业务规则"}
+        # 4) Legacy P2 without triage fields defaults fail-closed to blocking
+        p2_legacy = _sample_candidate("src/A.java", 30, "P2", 84)
+        # 5) P2 very_low + defer_with_note -> advisory (non-blocking PASS)
+        p2_defer = {**_sample_candidate("src/B.java", 40, "P2", 86), "introduced_by_mr": "new", "likelihood": "very_low", "recommended_action": "defer_with_note", "triage_reason": "极端并发窗口且改造成本高，留档暂缓"}
+        # 6) P2 low + accept_as_is -> advisory (non-blocking PASS)
+        p2_accept = {**_sample_candidate("src/B.java", 50, "P2", 82), "introduced_by_mr": "existing_new_path", "likelihood": "low", "recommended_action": "accept_as_is", "triage_reason": "沿用既有兼容设计，记录影响"}
+        # 7) P3 / low-confidence / out-of-scope -> filtered_out
+        p3_item = {**_sample_candidate("src/B.java", 60, "P3", 95), "likelihood": "low", "recommended_action": "defer_with_note"}
+        low_conf = {**_sample_candidate("src/B.java", 70, "P2", 70), "likelihood": "high", "recommended_action": "fix_now"}
+        out_scope = {**_sample_candidate("src/Other.java", 5, "P1", 95), "likelihood": "high", "recommended_action": "fix_now"}
+
+        blocking, advisory, filtered = pre_mr.partition_pre_mr_findings(
+            [p1_low, p2_high, p2_confirm, p2_legacy, p2_defer, p2_accept, p3_item, low_conf, out_scope],
+            files,
+            confidence_threshold=80,
+        )
+        self.assertEqual([x["line"] for x in blocking], [10, 20, 30, 25])
+        self.assertEqual([x["line"] for x in advisory], [50, 40])
+        self.assertEqual([x["line"] for x in filtered], [60, 70, 5])
+
+        # Backward-compatible 2-tuple filter_blocking_findings merges advisory + filtered_out
+        blk2, flt2 = pre_mr.filter_blocking_findings([p2_defer, p2_high], files, confidence_threshold=80)
+        self.assertEqual([x["line"] for x in blk2], [20])
+        self.assertEqual([x["line"] for x in flt2], [40])
+        self.assertTrue(any("advisory_low_likelihood_p2:very_low:defer_with_note" in r for r in flt2[0]["filter_reasons"]))
+
+        # End-to-end dual review with ONLY advisory P2s -> AUTOLOOP_VERDICT: PASS + triage table + MR risk-note draft
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            raw = Path(tmp) / "raw"
+            raw.mkdir()
+            (raw / "git.changed_files.txt").write_text("M\tsrc/A.java\nM\tsrc/B.java\n", encoding="utf-8")
+
+            def fake_invoke(role: str, prompt: str, resume: str | None, is_arbiter: bool, fallback_prompt: str | None = None):
+                if role == "reviewer_a":
+                    return 0, "sa", f"```json\n{json.dumps(_sample_blind_payload(files, [p2_accept]), ensure_ascii=False)}\n```", ""
+                if role == "reviewer_b":
+                    return 0, "sb", f"```json\n{json.dumps(_sample_blind_payload(files, [p2_defer]), ensure_ascii=False)}\n```", ""
+                if role == "arbiter":
+                    arb = {
+                        "role": "arbiter",
+                        "reviewed_files": files,
+                        "hunt_summary": "risk_triage=PASS",
+                        "verification_summary": "unit tests 12/12",
+                        "findings": [{**p2_accept, "source": "reviewer_a"}, {**p2_defer, "source": "reviewer_b"}],
+                        "reviewer_a_dispositions": [{"candidate_index": 0, "disposition": "incorporated", "final_index": 0, "reason": "valid low-likelihood tradeoff"}],
+                        "reviewer_b_dispositions": [{"candidate_index": 0, "disposition": "incorporated", "final_index": 1, "reason": "valid very-low concurrency edge"}],
+                    }
+                    return 0, "sarb", f"```json\n{json.dumps(arb, ensure_ascii=False)}\n```", ""
+                raise AssertionError(f"unexpected role {role}")
+
+            res = pre_mr.run_dual_pre_mr_review(
+                batch_id="b-advisory-pass",
+                raw=raw,
+                work_cwd=root,
+                req_path="req.md",
+                accept_text="accept",
+                hunt_ref="hunt.md",
+                snap_meta={"requested_base_ref": "origin/main", "merge_base_sha": "aaa", "head_sha": "bbb"},
+                require_real_chain=False,
+                invoke_role=fake_invoke,
+            )
+            self.assertEqual(res["cli_code"], 0)
+            self.assertTrue(res["text"].startswith("AUTOLOOP_VERDICT: PASS"))
+            self.assertEqual(len(res["blocking"]), 0)
+            self.assertEqual(len(res["advisory"]), 2)
+            self.assertIn("逐条分拣评估表", res["text"])
+            self.assertIn("MR 残余风险留档草案", res["text"])
+            self.assertIn("本次明确不改", res["text"])
+            self.assertIn("暂缓解决（低频边界）", res["text"])
+            self.assertIn("非阻断", res["text"])
+            arb_saved = json.loads((raw / "pre-mr" / "arbiter.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(arb_saved["advisory"]), 2)
+            cov_saved = json.loads((raw / "pre-mr" / "coverage_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(cov_saved["arbiter"]["advisory_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

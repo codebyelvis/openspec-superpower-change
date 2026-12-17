@@ -131,8 +131,32 @@ GENERIC_COMPOUND_STEMS = (
 )
 VALID_SEVERITIES = frozenset({"P0", "P1", "P2", "P3"})
 BLOCKING_SEVERITIES = frozenset({"P0", "P1", "P2"})
+ALWAYS_BLOCKING_SEVERITIES = frozenset({"P0", "P1"})
+VALID_INTRODUCED_BY_MR = frozenset({"new", "existing_new_path", "incomplete_fix"})
+VALID_LIKELIHOODS = frozenset({"high", "medium", "low", "very_low"})
+LOW_LIKELIHOODS = frozenset({"low", "very_low"})
+VALID_RECOMMENDED_ACTIONS = frozenset({"fix_now", "confirm_product", "defer_with_note", "accept_as_is"})
+NON_BLOCKING_P2_ACTIONS = frozenset({"defer_with_note", "accept_as_is"})
 DEFAULT_CONFIDENCE_THRESHOLD = 80
 MAX_SUPPLEMENT_TURNS = 1
+
+INTRODUCED_LABELS = {
+    "new": "本次新增",
+    "existing_new_path": "原有逻辑（新路径触发）",
+    "incomplete_fix": "原问题未彻底解决",
+}
+LIKELIHOOD_LABELS = {
+    "high": "高",
+    "medium": "中（取决于部署/数据库）",
+    "low": "低",
+    "very_low": "极低",
+}
+ACTION_LABELS = {
+    "fix_now": "建议修复",
+    "confirm_product": "需确认产品规则",
+    "defer_with_note": "可暂缓（留档）",
+    "accept_as_is": "明确不改（留档）",
+}
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```", re.IGNORECASE)
 
@@ -557,6 +581,21 @@ def _validate_finding_item(item: Any, idx: int, label: str) -> list[str]:
     conf = item.get("confidence")
     if not isinstance(conf, (int, float)) or isinstance(conf, bool) or not (0 <= conf <= 100):
         errs.append(f"{label}[{idx}].confidence must be 0..100")
+    if "introduced_by_mr" in item and item.get("introduced_by_mr") is not None:
+        intro = str(item.get("introduced_by_mr") or "").strip().lower()
+        if intro not in VALID_INTRODUCED_BY_MR:
+            errs.append(f"{label}[{idx}].introduced_by_mr invalid: {intro!r}")
+    if "likelihood" in item and item.get("likelihood") is not None:
+        lk = str(item.get("likelihood") or "").strip().lower()
+        if lk not in VALID_LIKELIHOODS:
+            errs.append(f"{label}[{idx}].likelihood invalid: {lk!r}")
+    if "recommended_action" in item and item.get("recommended_action") is not None:
+        act = str(item.get("recommended_action") or "").strip().lower()
+        if act not in VALID_RECOMMENDED_ACTIONS:
+            errs.append(f"{label}[{idx}].recommended_action invalid: {act!r}")
+    if "triage_reason" in item and item.get("triage_reason") is not None:
+        if not isinstance(item.get("triage_reason"), str) or not item["triage_reason"].strip():
+            errs.append(f"{label}[{idx}].triage_reason must be non-empty string when provided")
     return errs
 
 
@@ -732,19 +771,45 @@ def validate_arbitration(
     return {"complete": len(errors) == 0, "errors": errors}
 
 
-def filter_blocking_findings(
+def _normalize_triage_fields(item: dict[str, Any]) -> dict[str, str]:
+    """Normalize optional risk-triage fields with fail-closed conservative defaults."""
+    intro_raw = str(item.get("introduced_by_mr") or "").strip().lower()
+    lk_raw = str(item.get("likelihood") or "").strip().lower()
+    act_raw = str(item.get("recommended_action") or "").strip().lower()
+    reason_raw = str(item.get("triage_reason") or "").strip()
+    return {
+        "introduced_by_mr": intro_raw if intro_raw in VALID_INTRODUCED_BY_MR else "new",
+        "likelihood": lk_raw if lk_raw in VALID_LIKELIHOODS else "high",
+        "recommended_action": act_raw if act_raw in VALID_RECOMMENDED_ACTIONS else "fix_now",
+        "triage_reason": reason_raw,
+    }
+
+
+def partition_pre_mr_findings(
     findings: list[dict[str, Any]],
     expected_files: list[str],
     confidence_threshold: int = DEFAULT_CONFIDENCE_THRESHOLD,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Apply deterministic precision policy: P0/P1/P2 + confidence >= threshold + in-scope changed path."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Partition findings into (blocking, advisory, filtered_out).
+
+    Policy:
+      - P3 / confidence < threshold / out-of-scope path -> filtered_out
+      - P0 / P1 (high-confidence, in-scope) -> always blocking
+      - P2 (high-confidence, in-scope):
+          * likelihood in {low, very_low} AND recommended_action in {defer_with_note, accept_as_is}
+            -> advisory (non-blocking PASS, surfaced in triage table & MR risk-note draft)
+          * otherwise (high/medium likelihood, fix_now/confirm_product, or legacy omitted fields)
+            -> blocking
+    """
     expected_set = {_norm_path(f) for f in expected_files if _norm_path(f)}
     blocking: list[dict[str, Any]] = []
+    advisory: list[dict[str, Any]] = []
     filtered_out: list[dict[str, Any]] = []
     for item in findings:
         sev = str(item.get("severity") or "").strip().upper()
         path = _norm_path(item.get("path"))
         conf = float(item.get("confidence") or 0)
+        triage = _normalize_triage_fields(item)
         reasons: list[str] = []
         if sev not in BLOCKING_SEVERITIES:
             reasons.append(f"non_blocking_severity:{sev}")
@@ -753,12 +818,53 @@ def filter_blocking_findings(
         if expected_set and path not in expected_set:
             reasons.append(f"out_of_scope_path:{path}")
         if reasons:
-            filtered_out.append({**item, "filter_reasons": reasons})
+            filtered_out.append({**item, **triage, "severity": sev, "path": path, "filter_reasons": reasons})
+            continue
+        enriched = {**item, **triage, "severity": sev, "path": path}
+        if (
+            sev == "P2"
+            and triage["likelihood"] in LOW_LIKELIHOODS
+            and triage["recommended_action"] in NON_BLOCKING_P2_ACTIONS
+        ):
+            advisory.append({
+                **enriched,
+                "triage_bucket": "advisory",
+                "filter_reasons": [f"advisory_low_likelihood_p2:{triage['likelihood']}:{triage['recommended_action']}"],
+            })
         else:
-            blocking.append({**item, "severity": sev, "path": path})
+            blocking.append({**enriched, "triage_bucket": "blocking"})
     sev_order = {"P0": 0, "P1": 1, "P2": 2}
-    blocking.sort(key=lambda x: (sev_order.get(x["severity"], 9), -float(x.get("confidence") or 0), x["path"], int(x.get("line") or 0)))
-    return blocking, filtered_out
+    lk_order = {"high": 0, "medium": 1, "low": 2, "very_low": 3}
+    blocking.sort(
+        key=lambda x: (
+            sev_order.get(x["severity"], 9),
+            lk_order.get(x.get("likelihood", "high"), 9),
+            -float(x.get("confidence") or 0),
+            x["path"],
+            int(x.get("line") or 0),
+        )
+    )
+    advisory.sort(
+        key=lambda x: (
+            lk_order.get(x.get("likelihood", "low"), 9),
+            -float(x.get("confidence") or 0),
+            x["path"],
+            int(x.get("line") or 0),
+        )
+    )
+    return blocking, advisory, filtered_out
+
+
+def filter_blocking_findings(
+    findings: list[dict[str, Any]],
+    expected_files: list[str],
+    confidence_threshold: int = DEFAULT_CONFIDENCE_THRESHOLD,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Backward-compatible 2-tuple filter: returns (blocking, advisory + filtered_out)."""
+    blocking, advisory, filtered_out = partition_pre_mr_findings(
+        findings, expected_files, confidence_threshold=confidence_threshold
+    )
+    return blocking, [*advisory, *filtered_out]
 
 
 def _build_contract_guardrail_block(
@@ -843,7 +949,11 @@ def build_blind_reviewer_prompt(
 2. 逐条执行 `{hunt_ref}` 中的条件猎杀镜头（仅对改动实际触及的机制深挖，未触及跳过）。
 3. **归因与反事实硬门槛**：每条候选必须锚定本次 diff 修改的真实 `path:line`，并证明对比 target 基线之前该失败不存在（或被本次改动扩大/重引入）；严禁报告未改动代码既有旧问题、风格/命名偏好或无真实调用方/触发路径的过度防御臆测。
 4. **后修复反事实闭包**：对每一处修复或回退逻辑，假设直接补丁已生效，继续检验相邻状态组合（已有持久副作用后的重试/恢复、混部双向滚动兼容与后续消费、全量覆盖与局部刷新混合态、软截断与分页对下游唯一性/完整性的影响、异常分类与资源/语句预算核算、同计划兄弟步骤投影一致性）。
-5. 严重级别仅限 `P0` / `P1` / `P2` / `P3`，`confidence` 为 0–100 整数（仅对可复现或可在代码中严格证明触发路径的缺陷给 `>= 80`）。
+5. 严重级别仅限 `P0` / `P1` / `P2` / `P3`，`confidence` 为 0–100 整数（仅对可复现或可在代码中严格证明触发路径的缺陷给 `>= 80`）；并必须如实填写风险分拣四字段，严禁将多重故障巧合或极低概率理论假设夸大为 `high`：
+   - `introduced_by_mr`：`new`（本次新增）| `existing_new_path`（原有逻辑、新路径触发）| `incomplete_fix`（原问题未彻底解决）；
+   - `likelihood`：`high`（常规路径高发）| `medium`（依赖特定部署/数据库/常见并发）| `low`（少见时序）| `very_low`（极低概率/多重巧合/非标准定制部署）；
+   - `recommended_action`：`fix_now`（真问题建议立即修复）| `confirm_product`（涉及产品/业务口径取舍需人工确认）| `defer_with_note`（极低频且修补冗余度高，建议暂缓并留档）| `accept_as_is`（沿用既有设计/现状，明确不改并留档）；
+   - `triage_reason`：一句话说明实际发生概率与工程收益/改造成本判断。
 6. **只读效率与硬轮次预算（极其重要）**：当前仅开放 `read_file`（禁止尝试 shell/grep/mcp）。请先用单轮并行 `read_file` 读完补丁、`consumer_refs_manifest.json`、猎杀清单和直接相关的规范文档；**总 `read_file` 次数严格控制在 `<= 25` 次（`<= 4` 轮并行读取）**，绝不盲猜仓库内无关文件路径，读完关键证据后立即输出最终 JSON。
 
 ## 输出格式（严格只输出一个 JSON 代码块，禁止额外正文，豁免首行模型声明）
@@ -871,6 +981,10 @@ def build_blind_reviewer_prompt(
     {{
       "severity": "P1",
       "confidence": 90,
+      "introduced_by_mr": "new",
+      "likelihood": "high",
+      "recommended_action": "fix_now",
+      "triage_reason": "一句话说明实际触发概率、业务影响与修补成本收益",
       "path": "相对仓库根路径",
       "line": 123,
       "root_cause": "一句话：何时触发、出现什么错误行为、缺失什么约束/守卫",
@@ -991,7 +1105,11 @@ def build_arbiter_prompt(
 2. **共同根因聚合（Deduplication）**：A 和 B 报出同一根因或同一系统性修复可一起消除的多个症状时，合并为 1 条 `findings`，两路对应候选都标记 `incorporated` 并指向同一 `final_index`。
 3. **盲点补漏（Recall Guard）**：若你在交叉核对 A/B 与仓库规范真源时，发现两路都遗漏的、在 changed hunk 内严格可证的实质缺陷（含默认假设缩窄用户硬约束或未经确认的越权修改），可直接加入 `findings`（标注 `source: "arbiter_blind_spot"`）。
 4. **全量显式处置（禁止静默丢弃）**：`reviewer_a_dispositions` 必须对 `0..{len(a_cands) - 1}` 每个 `candidate_index` 恰好返回 1 条处置；`reviewer_b_dispositions` 必须对 `0..{len(b_cands) - 1}` 每个 `candidate_index` 恰好返回 1 条处置。`incorporated` 的 `final_index` 必须是 `findings` 中的合法 0-based 下标，`rejected` 必须填 `-1`。
-5. **诚实置信度**：仅对已在源码中核实触发链与 target 差异的实质缺陷给出 `confidence >= 80`；尚存疑点或仅属轻度建议的标 `P3` 或 `confidence < 80`。
+5. **诚实置信度与工程收益分拣（防过度防御与套娃返修）**：
+   - 仅对已在源码中核实触发链与 target 差异的实质缺陷给出 `confidence >= 80`；尚存疑点或仅属轻度建议的标 `P3` 或 `confidence < 80`。
+   - 对每条保留的 `findings` 必须独立核定 `introduced_by_mr`（`new|existing_new_path|incomplete_fix`）、`likelihood`（`high|medium|low|very_low`）、`recommended_action`（`fix_now|confirm_product|defer_with_note|accept_as_is`）与 `triage_reason`：
+     - 凡属 `P0/P1` 真缺陷（安全、越权、数据损坏、迁移失败、核心契约破坏）或 `P2` 中常规高/中概率缺陷 → 标 `fix_now`（若涉及产品既定规则冲突则标 `confirm_product`）；
+     - 凡属逻辑上虽成立、但仅在极端并发巧合/非标准定制部署/多重故障叠加下才触发的 `P2`，且硬修只会堆砌冗余防御代码或跨界修改无关契约 → **不要把 `likelihood` 夸大为 `high/medium`，也不要强行标 `fix_now`**，如实标 `likelihood: "low"` 或 `"very_low"` 及 `recommended_action: "defer_with_note"` 或 `"accept_as_is"`，让开发者获得完整风险清单与留档依据而不陷入无休止返修。
 6. **只读效率与硬轮次预算**：当前仅开放 `read_file`；优先借助 `consumer_refs_manifest.json` 并在单轮内并行批量 `read_file` 核实候选锚点行与直接相关规范（**总 `read_file` 次数控制在 `<= 15` 次 / `<= 3` 轮**），读完即收敛输出 JSON。{real_chain_block}
 
 ## 输出格式（严格只输出一个 JSON 代码块，禁止额外正文，豁免首行模型声明）
@@ -1006,6 +1124,10 @@ def build_arbiter_prompt(
       "severity": "P1",
       "confidence": 92,
       "source": "reviewer_a|reviewer_b|both|arbiter_blind_spot",
+      "introduced_by_mr": "new",
+      "likelihood": "high",
+      "recommended_action": "fix_now",
+      "triage_reason": "一句话说明实际触发概率、业务影响与修补成本收益",
       "path": "相对仓库根路径",
       "line": 123,
       "root_cause": "一句话描述触发条件、错误行为与缺失约束",
@@ -1042,6 +1164,11 @@ def build_arbiter_supplement_prompt(
   - `incorporated` 指向 `findings` 中合法 0-based `final_index`，`rejected` 必须填 `-1`。"""
 
 
+def _md_cell(text: str, limit: int = 120) -> str:
+    cleaned = " ".join(str(text or "").replace("|", "/").split())
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
+
+
 def render_pre_mr_report(
     *,
     arbiter_payload: dict[str, Any],
@@ -1051,9 +1178,11 @@ def render_pre_mr_report(
     b_count: int,
     require_real_chain: bool,
     validation_errors: list[str] | None = None,
+    advisory: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Render standard AUTOLOOP_VERDICT markdown report from validated Arbiter result."""
+    """Render standard AUTOLOOP_VERDICT markdown report with risk triage table & MR risk-note draft."""
     val_errs = list(validation_errors or [])
+    advisory_list = list(advisory or [])
     passed = (len(blocking) == 0) and (len(val_errs) == 0)
     lines: list[str] = [f"AUTOLOOP_VERDICT: {'PASS' if passed else 'FAIL'}"]
 
@@ -1061,17 +1190,66 @@ def render_pre_mr_report(
         lines.append("Pre-MR 双路裁决结构化校验未通过（Fail-Closed）：")
         for err in val_errs:
             lines.append(f"- {err}")
-    elif not blocking:
+    elif not blocking and not advisory_list:
         lines.append("0 阻塞发现")
+    elif not blocking and advisory_list:
+        lines.append(f"0 阻塞发现（含 {len(advisory_list)} 项低频/不改风险清单项，不阻断 PASS，建议写入 MR 评论留档）")
     else:
-        lines.append(f"共确认 {len(blocking)} 项阻塞发现（`confidence >= {DEFAULT_CONFIDENCE_THRESHOLD}`，已锚定本 MR 变更行）：")
+        advisory_note = f"；另有 {len(advisory_list)} 项低频/不改风险清单项不阻断 PASS" if advisory_list else ""
+        lines.append(
+            f"共确认 {len(blocking)} 项阻塞发现（`confidence >= {DEFAULT_CONFIDENCE_THRESHOLD}`，已锚定本 MR 变更行{advisory_note}）："
+        )
         for idx, f in enumerate(blocking, start=1):
+            triage = _normalize_triage_fields(f)
+            lk_lbl = LIKELIHOOD_LABELS.get(triage["likelihood"], triage["likelihood"])
+            act_lbl = ACTION_LABELS.get(triage["recommended_action"], triage["recommended_action"])
             lines.append(
-                f"{idx}. [{f['severity']}] `{f['path']}:{f['line']}`（置信度 `{int(round(float(f['confidence'])))}`，来源 `{f.get('source', 'arbiter')}`）：{f['root_cause']}"
+                f"{idx}. [{f['severity']}] `{f['path']}:{f['line']}`（置信度 `{int(round(float(f['confidence'])))}`，"
+                f"概率 `{lk_lbl}`，建议 `{act_lbl}`，来源 `{f.get('source', 'arbiter')}`）：{f['root_cause']}"
             )
             lines.append(f"   - 正确行为：{f['violated_invariant']}")
             lines.append(f"   - 复核证据：{f['evidence']}（Target 对照：{f['target_counterfactual']}）")
+            if triage["triage_reason"]:
+                lines.append(f"   - 风险判断：{triage['triage_reason']}")
             lines.append(f"   - 修复与闭包：{f['fix_direction']}（需守住边界：{f['post_fix_counterfactual']}）")
+
+    triaged_all = [*blocking, *advisory_list]
+    if triaged_all and not val_errs:
+        lines.append("")
+        lines.append("### 逐条分拣评估表（是否本次引入 / 发生概率 / 处置建议）")
+        lines.append("| 编号 | 级别 | 位置与问题 | 是否本次引入 | 发生概率 | 建议处置 |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for idx, item in enumerate(triaged_all, start=1):
+            triage = _normalize_triage_fields(item)
+            is_blk = idx <= len(blocking)
+            intro_lbl = INTRODUCED_LABELS.get(triage["introduced_by_mr"], triage["introduced_by_mr"])
+            lk_lbl = LIKELIHOOD_LABELS.get(triage["likelihood"], triage["likelihood"])
+            act_lbl = ACTION_LABELS.get(triage["recommended_action"], triage["recommended_action"])
+            gate_tag = "阻断" if is_blk else "非阻断"
+            issue_txt = f"`{item['path']}:{item['line']}` {_md_cell(item.get('root_cause', ''), 76)}"
+            lines.append(f"| #{idx} | {item['severity']} | {issue_txt} | {intro_lbl} | {lk_lbl} | {act_lbl}（{gate_tag}） |")
+
+    if advisory_list and not val_errs:
+        accept_items = [x for x in advisory_list if _normalize_triage_fields(x)["recommended_action"] == "accept_as_is"]
+        defer_items = [x for x in advisory_list if _normalize_triage_fields(x)["recommended_action"] != "accept_as_is"]
+        lines.append("")
+        lines.append("### MR 残余风险留档草案（不阻断本地 PASS，可直接写入 MR 评论供人类复核）")
+        if accept_items:
+            lines.append("#### 本次明确不改")
+            lines.append("| 位置 | 原因及影响 |")
+            lines.append("| --- | --- |")
+            for item in accept_items:
+                triage = _normalize_triage_fields(item)
+                detail = triage["triage_reason"] or item.get("root_cause", "")
+                lines.append(f"| `{item['path']}:{item['line']}` | {_md_cell(detail, 140)} |")
+        if defer_items:
+            lines.append("#### 暂缓解决（低频边界）")
+            lines.append("| 位置 | 触发条件及剩余风险 |")
+            lines.append("| --- | --- |")
+            for item in defer_items:
+                triage = _normalize_triage_fields(item)
+                detail = triage["triage_reason"] or item.get("root_cause", "")
+                lines.append(f"| `{item['path']}:{item['line']}` | {_md_cell(detail, 140)} |")
 
     a_disps = arbiter_payload.get("reviewer_a_dispositions") or []
     b_disps = arbiter_payload.get("reviewer_b_dispositions") or []
@@ -1083,7 +1261,7 @@ def render_pre_mr_report(
     lines.append(
         f"双路盲审与裁决统计：Reviewer A 候选 `{a_count}`（采纳 `{inc_a}` / 驳回 `{rej_a}`），"
         f"Reviewer B 候选 `{b_count}`（采纳 `{inc_b}` / 驳回 `{rej_b}`），"
-        f"Arbiter 补盲 `{blind_spots}`，策略过滤非阻塞/低置信项 `{len(filtered_out)}`。"
+        f"Arbiter 补盲 `{blind_spots}`，低频风险清单（非阻断）`{len(advisory_list)}`，策略过滤低置信/P3/越界项 `{len(filtered_out)}`。"
     )
     hunt_summary = (arbiter_payload.get("hunt_summary") or "").strip()
     if hunt_summary:
@@ -1351,7 +1529,7 @@ def run_dual_pre_mr_review(
         structural_errors.append(f"arbiter 裁决校验未闭合：{'; '.join(arb_validation.get('errors') or [])}")
 
     findings_raw = (arb_payload or {}).get("findings") or []
-    blocking, filtered_out = filter_blocking_findings(
+    blocking, advisory, filtered_out = partition_pre_mr_findings(
         findings_raw if isinstance(findings_raw, list) else [],
         changed_files,
         confidence_threshold=confidence_threshold,
@@ -1363,6 +1541,7 @@ def run_dual_pre_mr_review(
         "supplement_turns": arb_supplements,
         "validation": arb_validation,
         "blocking_count": len(blocking),
+        "advisory_count": len(advisory),
         "filtered_out_count": len(filtered_out),
     }
     (pre_mr_dir / "arbiter.json").write_text(
@@ -1372,6 +1551,7 @@ def run_dual_pre_mr_review(
                 "supplement_turns": arb_supplements,
                 "validation": arb_validation,
                 "blocking": blocking,
+                "advisory": advisory,
                 "filtered_out": filtered_out,
                 "payload": arb_payload,
             },
@@ -1388,6 +1568,7 @@ def run_dual_pre_mr_review(
     report_text = render_pre_mr_report(
         arbiter_payload=arb_payload or {},
         blocking=blocking,
+        advisory=advisory,
         filtered_out=filtered_out,
         a_count=a_count,
         b_count=b_count,
@@ -1401,5 +1582,6 @@ def run_dual_pre_mr_review(
         "text": report_text,
         "coverage_summary": coverage_summary,
         "blocking": blocking,
+        "advisory": advisory,
         "filtered_out": filtered_out,
     }

@@ -13,6 +13,10 @@ Use this reference in `pre-mr` read-only reviews and in `fast` reviews escalated
    - full overwrite vs partial in-place refresh vs exact versioned snapshot available;
    - soft truncation / `LIMIT` boundaries separating multi-record or tie-key groups consumed by downstream steps;
    - sibling operations in the same request/plan projecting the same canonical entity from inconsistent sources.
+5. **Practical Likelihood & Cost-Benefit Triage (`risk_triage`)**: Treat review output as a prioritized risk inventory, not an incentive to pile on redundant defensive code until zero findings remain:
+   - Classify each confirmed finding by `introduced_by_mr` (`new` | `existing_new_path` | `incomplete_fix`), `likelihood` (`high` | `medium` | `low` | `very_low`), and `recommended_action` (`fix_now` | `confirm_product` | `defer_with_note` | `accept_as_is`);
+   - Reserve blocking `FAIL` for `P0`/`P1` defects and `high`/`medium`-likelihood MR-introduced `P2` defects (or product-rule conflicts needing explicit human confirmation);
+   - When a `P2` edge case only triggers under extreme multi-fault coincidences, rare concurrency races, or non-standard deployment customizations where patching would add disproportionate complexity or cross unrelated contracts, classify it honestly as `low`/`very_low` + `defer_with_note`/`accept_as_is` so it is documented in the risk inventory without blocking `PASS` or causing endless patch-on-patch loops.
 
 ## Five Conditional Hunt Lenses
 
