@@ -1,6 +1,6 @@
 # Current Skill Iteration
 
-- 状态：`idle`（上一轮 `S14c` / `upgrade-ccg-v7-and-complete-v2-slimming` 已完成 `draft-v2` 实施、双解析全量验证 `470/470` + PyYAML `169+174+83`、双模型 12 场景隔离前向评估 `12/12`、独立 Implementation Review PASS、前置隔离 + 三端 10 文件事务同步与 `CCG v7` 宿主四端全对齐、独立 Final Review PASS、OpenSpec 归档与主 Spec 严格校验，临时备份已清理；本地变更待用户明确 Git 授权）。
-- 上一轮归档：`openspec/changes/archive/2026-12-09-upgrade-ccg-v7-and-complete-v2-slimming/`
-- 上一轮同步计划哈希：`c9182a31064b7c73545642ad94cec3b4b52e8f073981deaf882ad94e4ed34786`（10 文件 + managed-rule schema-v2 作用域同步 `codex`/`pi`/`grok-cli`，`antigravity-cli` 记录合规 `not-applicable`；四端 `CCG v7` SHA-256 `c2a459a07b557a39082a667a63ec7e07a7a958521eabd660f81b580952eadb54`）。
-- next_action：无待续跑切片；按需由用户授权本轮 Git 提交/推送或开启 `S14d`（AGY Harness 对齐）。
+- 状态：`idle`（上一轮 `S15` / `add-heterogeneous-role-review-routing` 已完成批准实施、双解析全量回归 `484/484`（PyYAML 3.11 & 无 PyYAML 3.14）、双运行时/双家族 12 场景隔离前向评估（`antigravity-cli/gemini-4-neon-xhigh` & `codex/gpt-6-luna` 各 `12/12 PASS`）、独立 Implementation Review R2（`ef8c15d5`）PASS、6 文件 3 端作用域事务同步与 `verify-all` PASS、独立 Final Review（`7c615ebe`）PASS、真机 `/autoloop`（run-177）PASS、OpenSpec 归档与主 Spec 严格校验，临时备份已清理；协同完成本机 AGY Harness + Review Model Router 前后端对称修复、`govpi` 部署及离线负样本实机跨家族降级验证；已随用户明确授权提交并推送至 `origin/main`）。
+- 上一轮归档：`openspec/changes/archive/2026-12-18-add-heterogeneous-role-review-routing/`
+- 上一轮同步计划哈希：`4a927363fefbb174dffa4219b4f72ee69732c12df6c139174d338b5ce49ec4d0`（6 文件 schema-v2 作用域同步 `codex`/`pi`/`grok-cli`，`antigravity-cli` 合规 `not-applicable`）。
+- next_action：无待续跑切片；按需由用户授权本轮 Git 提交/推送，或待 Antigravity 第三方 Claude 配额冷却恢复后补跑离线 4 样本 Claude Arm 1/2 完整基准对照。

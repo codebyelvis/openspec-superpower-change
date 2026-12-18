@@ -40,13 +40,33 @@ def load_models_config() -> dict[str, str]:
         try:
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                for key in (*DEFAULT_MODELS, "pre_mr_reviewer", "pre_mr_arbiter"):
+                for key in (*DEFAULT_MODELS, "pre_mr_reviewer", "pre_mr_reviewer_a", "pre_mr_reviewer_b", "pre_mr_arbiter"):
                     val = raw.get(key)
                     if isinstance(val, str) and val.strip():
                         merged[key] = val.strip()
         except (OSError, json.JSONDecodeError):
             pass
     return merged
+
+
+def resolve_pre_mr_role_models(models_cfg: dict[str, str], explicit_model: str = "") -> dict[str, str]:
+    """Resolve pre-mr role specs with strict precedence and uniform explicit --model override."""
+    override = (explicit_model or "").strip()
+    if override:
+        return {
+            "reviewer_legacy": override,
+            "reviewer_a": override,
+            "reviewer_b": override,
+            "arbiter": override,
+        }
+    base_pre_mr = str(models_cfg.get("pre_mr") or DEFAULT_MODELS["pre_mr"]).strip()
+    legacy_rev = str(models_cfg.get("pre_mr_reviewer") or "").strip() or base_pre_mr
+    return {
+        "reviewer_legacy": legacy_rev,
+        "reviewer_a": str(models_cfg.get("pre_mr_reviewer_a") or "").strip() or legacy_rev,
+        "reviewer_b": str(models_cfg.get("pre_mr_reviewer_b") or "").strip() or legacy_rev,
+        "arbiter": str(models_cfg.get("pre_mr_arbiter") or "").strip() or base_pre_mr,
+    }
 
 
 AL_HOME = Path.home() / ".agent-autoloop"
@@ -1108,16 +1128,7 @@ def cmd_run(args) -> int:
     if not model_spec:
         model_spec = models_cfg["pre_mr"] if review_profile == "pre-mr" else models_cfg["fast"]
     pre_mr_mode = (getattr(args, "pre_mr_mode", "") or "auto").strip() if review_profile == "pre-mr" else ""
-    pre_mr_reviewer_spec = (
-        model_spec
-        if (args.model or "").strip()
-        else (str(models_cfg.get("pre_mr_reviewer") or "").strip() or models_cfg["pre_mr"])
-    )
-    pre_mr_arbiter_spec = (
-        model_spec
-        if (args.model or "").strip()
-        else (str(models_cfg.get("pre_mr_arbiter") or "").strip() or models_cfg["pre_mr"])
-    )
+    pre_mr_roles = resolve_pre_mr_role_models(models_cfg, explicit_model=(args.model or "").strip())
 
     setup = ensure_installed()
     batch_id = f"al-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
@@ -1207,8 +1218,10 @@ def cmd_run(args) -> int:
         "stop_cmd": AL_CMD + ["stop"],
         "pi_cmd": build_agy_cmd(model_spec),
         "escalated_pi_cmd": build_agy_cmd(models_cfg["fast_escalated"]),
-        "pre_mr_reviewer_pi_cmd": build_agy_cmd(pre_mr_reviewer_spec),
-        "pre_mr_arbiter_pi_cmd": build_agy_cmd(pre_mr_arbiter_spec),
+        "pre_mr_reviewer_pi_cmd": build_agy_cmd(pre_mr_roles["reviewer_legacy"]),
+        "pre_mr_reviewer_a_pi_cmd": build_agy_cmd(pre_mr_roles["reviewer_a"]),
+        "pre_mr_reviewer_b_pi_cmd": build_agy_cmd(pre_mr_roles["reviewer_b"]),
+        "pre_mr_arbiter_pi_cmd": build_agy_cmd(pre_mr_roles["arbiter"]),
         "fallback_pi_cmd": build_agy_cmd(models_cfg["fallback"]),
         "pi_prompt": prompt,
     }

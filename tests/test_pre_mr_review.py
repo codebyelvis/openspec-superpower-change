@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -668,6 +669,267 @@ class PreMrReviewUnitTests(unittest.TestCase):
             self.assertEqual(len(arb_saved["advisory"]), 2)
             cov_saved = json.loads((raw / "pre-mr" / "coverage_report.json").read_text(encoding="utf-8"))
             self.assertEqual(cov_saved["arbiter"]["advisory_count"], 2)
+
+    def test_autoloop_ctl_role_level_model_resolution_precedence_and_explicit_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg_file = tmp_p / "models.json"
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "fast": "antigravity/gemini-4-carbon:medium",
+                        "fast_escalated": "antigravity/gemini-4-neon:high",
+                        "pre_mr": "antigravity/gemini-4-neon:xhigh",
+                        "pre_mr_reviewer_a": "antigravity/gemini-4-neon:high",
+                        "pre_mr_reviewer_b": "antigravity/claude-opus-5-5:high",
+                        "fallback": "antigravity/claude-sonnet-5-5:high",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"HARNESS_MODELS_CONFIG": str(cfg_file)}):
+                loaded = autoloop_ctl.load_models_config()
+            self.assertEqual(loaded["pre_mr_reviewer_a"], "antigravity/gemini-4-neon:high")
+            self.assertEqual(loaded["pre_mr_reviewer_b"], "antigravity/claude-opus-5-5:high")
+
+            resolved = autoloop_ctl.resolve_pre_mr_role_models(loaded, explicit_model="")
+            self.assertEqual(resolved["reviewer_a"], "antigravity/gemini-4-neon:high")
+            self.assertEqual(resolved["reviewer_b"], "antigravity/claude-opus-5-5:high")
+            self.assertEqual(resolved["arbiter"], "antigravity/gemini-4-neon:xhigh")
+            self.assertEqual(resolved["reviewer_legacy"], "antigravity/gemini-4-neon:xhigh")
+
+            # Legacy pre_mr_reviewer fallback when a/b omitted
+            legacy_cfg = {
+                **autoloop_ctl.DEFAULT_MODELS,
+                "pre_mr": "antigravity/gemini-4-neon:xhigh",
+                "pre_mr_reviewer": "antigravity/claude-sonnet-5-5:high",
+            }
+            resolved_legacy = autoloop_ctl.resolve_pre_mr_role_models(legacy_cfg, explicit_model="")
+            self.assertEqual(resolved_legacy["reviewer_a"], "antigravity/claude-sonnet-5-5:high")
+            self.assertEqual(resolved_legacy["reviewer_b"], "antigravity/claude-sonnet-5-5:high")
+            self.assertEqual(resolved_legacy["arbiter"], "antigravity/gemini-4-neon:xhigh")
+
+            # Explicit --model overrides all roles uniformly
+            resolved_override = autoloop_ctl.resolve_pre_mr_role_models(loaded, explicit_model="antigravity/claude-opus-5-5:high")
+            self.assertEqual(resolved_override["reviewer_a"], "antigravity/claude-opus-5-5:high")
+            self.assertEqual(resolved_override["reviewer_b"], "antigravity/claude-opus-5-5:high")
+            self.assertEqual(resolved_override["arbiter"], "antigravity/claude-opus-5-5:high")
+            self.assertEqual(resolved_override["reviewer_legacy"], "antigravity/claude-opus-5-5:high")
+
+    def test_gov_runner_heterogeneous_role_dispatch_dedup_fallback_and_cumulative_telemetry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            repo = tmp_p / "repo"
+            base_branch = _init_git_repo(repo)
+            call_log = tmp_p / "calls.jsonl"
+
+            fake_agy = tmp_p / "fake-agy-hetero.py"
+            fake_agy.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "model = args[args.index('--model') + 1]\n"
+                "conv = args[args.index('--conversation') + 1] if '--conversation' in args else ''\n"
+                "prompt = args[-1]\n"
+                "with open(os.environ['CALL_LOG'], 'a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps({'model': model, 'conv': conv, 'head': prompt[:80]}) + '\\n')\n"
+                "mode = os.environ.get('TEST_MODE', 'dual_dedup')\n"
+                "if mode == 'guard_deny' and 'role=reviewer_b' in prompt:\n"
+                "    sys.stderr.write('BLOCKED (agy-readonly-review): readonly-review-guard denied tool\\n')\n"
+                "    sys.exit(2)\n"
+                "if mode == 'single_fb':\n"
+                "    if model == 'gemini-4-neon-xhigh':\n"
+                "        sys.stderr.write('429 RESOURCE_EXHAUSTED\\n')\n"
+                "        sys.exit(1)\n"
+                "    print(json.dumps({'event':'init','conversation_id':'cs-fb'}))\n"
+                "    print(json.dumps({'event':'result','result':{'status':'SUCCESS','conversation_id':'cs-fb','response':'AUTOLOOP_VERDICT: PASS\\n0 阻塞发现\\n验证摘要：ok'}}))\n"
+                "    sys.exit(0)\n"
+                "if 'role=reviewer_a' in prompt:\n"
+                "    assert model == 'gemini-4-neon-high', f'reviewer_a expected neon-high, got {model}'\n"
+                "    out = {'role':'reviewer_a','reviewed_files':['src/OrderGateway.java'],'fact_sources_checked':[],'behavior_groups':[{'name':'g','changed_files':['src/OrderGateway.java'],'invariants':['i'],'safety':['s'],'liveness':['l'],'post_fix_counterfactuals':['p']}],'axes':{'spec':['ok'],'standards':['ok'],'systemic':['ok']},'candidates':[]}\n"
+                "    cid = 'ca'\n"
+                "elif 'role=reviewer_b' in prompt and not conv:\n"
+                "    if model == 'claude-sonnet-5-5-high':\n"
+                "        sys.stderr.write('429 RESOURCE_EXHAUSTED\\n')\n"
+                "        sys.exit(1)\n"
+                "    assert model == 'gemini-4-neon-xhigh', f'reviewer_b dedup fallback expected neon-xhigh, got {model}'\n"
+                "    out = {'role':'reviewer_b','reviewed_files':[],'fact_sources_checked':[],'behavior_groups':[],'axes':{'spec':['ok'],'standards':['ok'],'systemic':['ok']},'candidates':[]}\n"
+                "    cid = 'cb-fb'\n"
+                "elif conv == 'cb-fb':\n"
+                "    assert model == 'gemini-4-neon-xhigh', f'reviewer_b supplement expected sticky neon-xhigh, got {model}'\n"
+                "    out = {'role':'reviewer_b','reviewed_files':['src/OrderGateway.java'],'fact_sources_checked':[],'behavior_groups':[{'name':'g','changed_files':['src/OrderGateway.java'],'invariants':['i'],'safety':['s'],'liveness':['l'],'post_fix_counterfactuals':['p']}],'axes':{'spec':['ok'],'standards':['ok'],'systemic':['ok']},'candidates':[]}\n"
+                "    cid = 'cb-fb'\n"
+                "elif 'role=arbiter' in prompt:\n"
+                "    assert model == 'gemini-4-neon-xhigh', f'arbiter expected neon-xhigh, got {model}'\n"
+                "    out = {'role':'arbiter','reviewed_files':['src/OrderGateway.java'],'hunt_summary':'ok','verification_summary':'ok','findings':[],'reviewer_a_dispositions':[],'reviewer_b_dispositions':[]}\n"
+                "    cid = 'carb'\n"
+                "else:\n"
+                "    raise AssertionError(f'unexpected prompt: {prompt[:80]}')\n"
+                "print(json.dumps({'event':'init','conversation_id':cid}))\n"
+                "print(json.dumps({'event':'result','result':{'status':'SUCCESS','conversation_id':cid,'response':'```json\\n'+json.dumps(out)+'\\n```'}}))\n",
+                encoding="utf-8",
+            )
+            fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IEXEC)
+
+            # 1) Dual heterogeneous dispatch + reviewer_b==fallback dedup to pre_mr + supplement cumulative fallback_used=True
+            ev1 = tmp_p / "ev1"
+            b1 = tmp_p / "b1.json"
+            b1.write_text(
+                json.dumps(
+                    {
+                        "batch_id": "b-hetero-dual",
+                        "mode": "pi-accept",
+                        "reviewer_driver": "agy",
+                        "review_profile": "pre-mr",
+                        "pre_mr_mode": "dual",
+                        "pre_mr_engine": str(SCRIPTS_DIR / "pre_mr_review.py"),
+                        "base_ref": base_branch,
+                        "allow_rerun": False,
+                        "expected_resume": None,
+                        "verify_cwd": str(repo),
+                        "verify_command": "sh -c 'echo \"Ran 1 tests\"; exit 0'",
+                        "capture_git_diff": True,
+                        "ledger_dir": str(tmp_p / "l1"),
+                        "evidence_dir": str(ev1),
+                        "stop_cmd": ["true"],
+                        "pi_cmd": [str(fake_agy), "--model", "gemini-4-neon-xhigh"],
+                        "pre_mr_reviewer_pi_cmd": [str(fake_agy), "--model", "gemini-4-neon-xhigh"],
+                        "pre_mr_reviewer_a_pi_cmd": [str(fake_agy), "--model", "gemini-4-neon-high"],
+                        "pre_mr_reviewer_b_pi_cmd": [str(fake_agy), "--model", "claude-sonnet-5-5-high"],
+                        "pre_mr_arbiter_pi_cmd": [str(fake_agy), "--model", "gemini-4-neon-xhigh"],
+                        "fallback_pi_cmd": [str(fake_agy), "--model", "claude-sonnet-5-5-high"],
+                        "pi_prompt": "legacy",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["CALL_LOG"] = str(call_log)
+            env["TEST_MODE"] = "dual_dedup"
+            env["AGENT_AUTOLOOP_RUN"] = "911"
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b1), "--folder", "911-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            rc1 = json.loads((ev1 / "run-911" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc1["verdict"], "PASS")
+            rm = rc1["pre_mr_execution"]["role_models"]
+            self.assertEqual(rm["reviewer_a"], {"configured": "gemini-4-neon-high", "effective": "gemini-4-neon-high", "fallback_used": False})
+            self.assertEqual(rm["reviewer_b"], {"configured": "claude-sonnet-5-5-high", "effective": "gemini-4-neon-xhigh", "fallback_used": True})
+            self.assertEqual(rm["arbiter"], {"configured": "gemini-4-neon-xhigh", "effective": "gemini-4-neon-xhigh", "fallback_used": False})
+
+            # 2) Guard denial must fail closed without attempting fallback
+            call_log.write_text("", encoding="utf-8")
+            ev2 = tmp_p / "ev2"
+            b2 = tmp_p / "b2.json"
+            b2_data = json.loads(b1.read_text(encoding="utf-8"))
+            b2_data.update({"batch_id": "b-hetero-guard", "ledger_dir": str(tmp_p / "l2"), "evidence_dir": str(ev2)})
+            b2.write_text(json.dumps(b2_data), encoding="utf-8")
+            env["TEST_MODE"] = "guard_deny"
+            env["AGENT_AUTOLOOP_RUN"] = "912"
+            proc_guard = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b2), "--folder", "912-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc_guard.returncode, 0)
+            self.assertTrue((ev2 / "run-912" / "report-abort.md").is_file())
+            guard_calls = [json.loads(ln) for ln in call_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            b_calls = [c for c in guard_calls if "role=reviewer_b" in c["head"]]
+            self.assertEqual(len(b_calls), 1, f"guard denial must not fallback: {b_calls}")
+
+            # 3) pre_mr_mode=single records role_models.single with fallback telemetry
+            ev3 = tmp_p / "ev3"
+            b3 = tmp_p / "b3.json"
+            b3_data = json.loads(b1.read_text(encoding="utf-8"))
+            b3_data.update(
+                {
+                    "batch_id": "b-hetero-single",
+                    "pre_mr_mode": "single",
+                    "ledger_dir": str(tmp_p / "l3"),
+                    "evidence_dir": str(ev3),
+                    "pi_prompt": "profile=pre-mr single {RAW} {CWD}",
+                }
+            )
+            b3.write_text(json.dumps(b3_data), encoding="utf-8")
+            env["TEST_MODE"] = "single_fb"
+            env["AGENT_AUTOLOOP_RUN"] = "913"
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b3), "--folder", "913-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            rc3 = json.loads((ev3 / "run-913" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc3["verdict"], "PASS")
+            self.assertEqual(
+                rc3["pre_mr_execution"]["role_models"],
+                {"single": {"configured": "gemini-4-neon-xhigh", "effective": "claude-sonnet-5-5-high", "fallback_used": True}},
+            )
+
+            # 4) Cross-family-first fallback: claude-opus-5-5 skips same-family claude-sonnet-5-5 and picks gemini-4-neon-xhigh
+            chosen = gov_runner._select_dedup_fallback_cmd(
+                [str(fake_agy), "--model", "claude-opus-5-5-high"],
+                [
+                    [str(fake_agy), "--model", "claude-sonnet-5-5-high"],
+                    [str(fake_agy), "--model", "gemini-4-neon-xhigh"],
+                ],
+            )
+            self.assertIsNotNone(chosen)
+            self.assertEqual(gov_runner._extract_model_arg(chosen), "gemini-4-neon-xhigh")
+            # And when no cross-family candidate exists, falls back to distinct same-family model
+            chosen_same = gov_runner._select_dedup_fallback_cmd(
+                [str(fake_agy), "--model", "claude-opus-5-5-high"],
+                [[str(fake_agy), "--model", "claude-sonnet-5-5-high"]],
+            )
+            self.assertIsNotNone(chosen_same)
+            self.assertEqual(gov_runner._extract_model_arg(chosen_same), "claude-sonnet-5-5-high")
+
+            # 5) mode="stub" must not raise UnboundLocalError on effective_pi_cmd
+            stub_cli = tmp_p / "fake-stub-cli.py"
+            stub_cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "print('STARTED')\n"
+                "print('SESSION:stub-s1')\n"
+                "print('AUTOLOOP_VERDICT: PASS')\n"
+                "print('0 阻塞发现')\n",
+                encoding="utf-8",
+            )
+            stub_cli.chmod(stub_cli.stat().st_mode | stat.S_IEXEC)
+            ev4 = tmp_p / "ev4"
+            b4 = tmp_p / "b4.json"
+            b4.write_text(
+                json.dumps(
+                    {
+                        "batch_id": "b-stub-mode",
+                        "mode": "stub",
+                        "stub_mode": "pass",
+                        "cli_cmd": [str(stub_cli)],
+                        "allow_rerun": False,
+                        "expected_resume": None,
+                        "verify_cwd": str(repo),
+                        "ledger_dir": str(tmp_p / "l4"),
+                        "evidence_dir": str(ev4),
+                        "stop_cmd": ["true"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env["AGENT_AUTOLOOP_RUN"] = "914"
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b4), "--folder", "914-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            rc4 = json.loads((ev4 / "run-914" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc4["verdict"], "PASS")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ Pick a short verb-led `change-id` under `openspec/changes/<change-id>/` (or an e
 - `design.md` containing the **Four Hard Anchors** (serving directly as the executable Plan—no duplicate Superpowers plan or standalone Preflight JSON required):
   1. **Allowed & Forbidden File Scope**: exact editable files and explicit hard non-goals;
   2. **Target Interfaces & Code Facts**: exact `path:line` evidence, contract/invariant anchors, **affected upstream/downstream consumer symmetry inventory**, and data/migration rules;
-  3. **Cohesive Execution Batch**: default to a `Single Cohesive Batch` (split only for genuine multi-slice dependencies);
+  3. **Cohesive Execution Batch & Milestone Alignment**: default to a `Single Cohesive Batch`; when genuine multi-slice dependencies require splitting, run a lightweight contract-alignment check (`fast` review or coordinator diff check against the Four Hard Anchors) at each milestone boundary before running the full dual `pre-mr` review at final convergence;
   4. **Exact Verification Commands & Pass/Fail Assertions**: exact runnable commands, counts, and rollback path.
 - `tasks.md`: ordered checklist covering proposal review, implementation batch, verification, independent review, sync (if portable), and archive.
 - `specs/<capability>/spec.md`: strict `ADDED` / `MODIFIED` / `REMOVED` delta requirements (when in-repo `openspec/` is active).
@@ -24,5 +24,5 @@ Pick a short verb-led `change-id` under `openspec/changes/<change-id>/` (or an e
 ## Validation, Review & Approval Stop
 
 1. Run `openspec validate <change-id> --strict` (note: `scripts/autoloop_ctl.py match` natively discovers active `openspec/changes/<change-id>/` contracts alongside `docs/req/*.md`).
-2. For Major governance, architecture, or high-risk contracts, run an independent read-only Proposal Review (satisfying `CCG-004` Preflight Review) and resolve blocking findings before presenting for approval.
+2. For Major governance, architecture, or high-risk contracts, run an independent read-only Proposal Review (satisfying `CCG-004` Preflight Review) using a **Heterogeneous Proposal Sandwich**: draft the Four Hard Anchors from an architecture-first perspective, send to an independent detail/constraint-oriented reviewer (preferring a distinct model family when available) to hunt missing constraints and concrete `path:line` failure/race counterexamples, then consolidate back in the drafting session while rejecting defensive bloat—and resolve blocking findings before presenting for approval.
 3. Present the concise proposal summary and exact `change-id`, then **stop** until the user explicitly approves that scoped contract (e.g. `已批准 <change-id>`).

@@ -343,6 +343,47 @@ def _extract_model_arg(cmd: list[str]) -> str:
     return ""
 
 
+def _model_family(model_id: str) -> str:
+    low = (model_id or "").strip().lower()
+    if not low:
+        return ""
+    if any(tok in low for tok in ("claude", "opus", "sonnet", "haiku")):
+        return "claude"
+    if any(tok in low for tok in ("gemini", "neon", "carbon", "hydrogen")):
+        return "gemini"
+    if any(tok in low for tok in ("gpt", "codex")) or re.match(r"^o[134](?:\b|-)", low):
+        return "openai"
+    if "grok" in low:
+        return "grok"
+    return low.split("-", 1)[0]
+
+
+def _select_dedup_fallback_cmd(
+    base_cmd: list[str],
+    candidates: list[list[str] | None],
+) -> list[str] | None:
+    """Return the first fallback command whose --model differs from base_cmd, preferring cross-family first."""
+    base_model = _extract_model_arg(base_cmd).lower()
+    base_fam = _model_family(base_model)
+    seen: set[str] = {base_model} if base_model else set()
+    unique_cands: list[tuple[str, list[str]]] = []
+    for cand in candidates:
+        if not isinstance(cand, list) or not cand:
+            continue
+        cand_model = _extract_model_arg(cand).lower()
+        if not cand_model or cand_model in seen:
+            continue
+        seen.add(cand_model)
+        unique_cands.append((cand_model, list(cand)))
+    if not unique_cands:
+        return None
+    if base_fam:
+        for cand_model, cand_cmd in unique_cands:
+            if _model_family(cand_model) != base_fam:
+                return cand_cmd
+    return unique_cands[0][1]
+
+
 def _upgrade_cmd_model_to_high(pi_cmd: list[str], escalated_cmd: list[str] | None = None) -> list[str]:
     if escalated_cmd:
         return list(escalated_cmd)
@@ -1076,6 +1117,7 @@ def launch(batch, a, run, attempt, resume, ev):
     failure_signature: str | None = None
     verify_error_excerpt: str = ""
     fallback_cmd: list[str] | None = None
+    effective_pi_cmd: list[str] = []
     work_cwd = batch.get("verify_cwd") or a.cwd
     if batch["mode"] == "stub":
         cmd = batch["cli_cmd"] + [batch["stub_mode"], resume or "NULL_RESUME"]
@@ -1429,11 +1471,14 @@ def launch(batch, a, run, attempt, resume, ev):
         pre_mr_dir = raw / "pre-mr"
         pre_mr_dir.mkdir(parents=True, exist_ok=True)
         reviewer_base_cmd = list(batch.get("pre_mr_reviewer_pi_cmd") or effective_pi_cmd)
+        reviewer_a_base_cmd = list(batch.get("pre_mr_reviewer_a_pi_cmd") or reviewer_base_cmd)
+        reviewer_b_base_cmd = list(batch.get("pre_mr_reviewer_b_pi_cmd") or reviewer_base_cmd)
         arbiter_base_cmd = list(batch.get("pre_mr_arbiter_pi_cmd") or effective_pi_cmd)
         raw_fb_base = batch.get("fallback_pi_cmd") if isinstance(batch.get("fallback_pi_cmd"), list) else None
         last_role_argv: list[str] = []
         last_role_argv_lock = threading.Lock()
         role_effective_base: dict[str, list[str]] = {}
+        role_models: dict[str, dict[str, object]] = {}
 
         prev_dual_sigterm = signal.getsignal(signal.SIGTERM)
 
@@ -1473,7 +1518,14 @@ def launch(batch, a, run, attempt, resume, ev):
         ) -> tuple[int, str | None, str, str]:
             nonlocal last_role_argv
             role_root = role.split("_supplement_", 1)[0]
-            default_base = arbiter_base_cmd if is_arbiter else reviewer_base_cmd
+            if is_arbiter or role_root == "arbiter":
+                default_base = arbiter_base_cmd
+            elif role_root == "reviewer_a":
+                default_base = reviewer_a_base_cmd
+            elif role_root == "reviewer_b":
+                default_base = reviewer_b_base_cmd
+            else:
+                default_base = reviewer_base_cmd
             with last_role_argv_lock:
                 base_cmd = list(role_effective_base.get(role_root) or default_base)
             role_cmd = _build_role_cmd(base_cmd, role_prompt, role_resume)
@@ -1484,33 +1536,45 @@ def launch(batch, a, run, attempt, resume, ev):
                 role_cmd, argv_file=argv_p, stdout_file=out_p, stderr_file=err_p, emit_meta_on_start=True
             )
             used_cmd = role_cmd
+            used_fb = False
             ok_resp, parsed_sess, resp_text, resp_err = (
                 _extract_response_from_lines(r_lines, r_sess) if r_code == 0 else (False, r_sess, "", r_err)
             )
             err_signal = r_err if r_code != 0 else resp_err
-            can_fallback = (
-                raw_fb_base
-                and not batch.get("model_explicit", False)
-                and _extract_model_arg(raw_fb_base).lower() != _extract_model_arg(base_cmd).lower()
-                and not GUARD_DENY_ERR_RE.search(err_signal)
-                and bool(MODEL_FALLBACK_ERR_RE.search(err_signal))
+            chosen_fb_base = (
+                _select_dedup_fallback_cmd(base_cmd, [raw_fb_base, effective_pi_cmd])
+                if (
+                    not batch.get("model_explicit", False)
+                    and not GUARD_DENY_ERR_RE.search(err_signal)
+                    and bool(MODEL_FALLBACK_ERR_RE.search(err_signal))
+                )
+                else None
             )
-            if (r_code != 0 or not ok_resp) and can_fallback:
+            if (r_code != 0 or not ok_resp) and chosen_fb_base:
                 (pre_mr_dir / f"{role}.primary.stderr").write_text(err_signal, encoding="utf-8")
                 fb_prompt_eff = fallback_prompt or role_prompt
-                fb_role_cmd = _build_role_cmd(raw_fb_base, fb_prompt_eff, None)
+                fb_role_cmd = _build_role_cmd(chosen_fb_base, fb_prompt_eff, None)
                 r_code, r_sess, _r_started, r_lines, r_err = _run_cli_cmd(
                     fb_role_cmd, argv_file=argv_p, stdout_file=out_p, stderr_file=err_p, emit_meta_on_start=True
                 )
                 used_cmd = fb_role_cmd
+                used_fb = True
                 with last_role_argv_lock:
-                    role_effective_base[role_root] = list(raw_fb_base)
+                    role_effective_base[role_root] = list(chosen_fb_base)
                 ok_resp, parsed_sess, resp_text, resp_err = (
                     _extract_response_from_lines(r_lines, r_sess) if r_code == 0 else (False, r_sess, "", r_err)
                 )
             (pre_mr_dir / f"{role}.exit").write_text(f"{r_code}\n", encoding="utf-8")
-            if is_arbiter or not last_role_argv:
-                with last_role_argv_lock:
+            with last_role_argv_lock:
+                prev_rm = role_models.get(role_root)
+                configured_model = (prev_rm or {}).get("configured") or _extract_model_arg(default_base)
+                prev_fb = bool((prev_rm or {}).get("fallback_used", False))
+                role_models[role_root] = {
+                    "configured": configured_model,
+                    "effective": _extract_model_arg(used_cmd),
+                    "fallback_used": prev_fb or used_fb,
+                }
+                if is_arbiter or not last_role_argv:
                     last_role_argv = list(used_cmd)
             if r_code != 0:
                 return r_code, r_sess, "", r_err
@@ -1553,6 +1617,7 @@ def launch(batch, a, run, attempt, resume, ev):
         (raw / "cli.stderr").write_text(err, encoding="utf-8")
         if pre_mr_execution is not None:
             pre_mr_execution["coverage_summary"] = dual_res.get("coverage_summary")
+            pre_mr_execution["role_models"] = role_models
         if code != 0:
             if started and not batch.get("allow_rerun", False):
                 with open(ev / "report-abort.md", "a", encoding="utf-8") as f:
@@ -1564,6 +1629,9 @@ def launch(batch, a, run, attempt, resume, ev):
             sys.stderr.write(err or f"pre-mr cli exit {code}")
             return code
     else:
+        single_configured = _extract_model_arg(effective_pi_cmd)
+        single_effective = single_configured
+        single_used_fb = False
         code, session, started, lines, err = _run_reviewer_once(cmd)
         ok_resp, session, text, err_msg = (
             _extract_response_from_lines(lines, session) if code == 0 else (False, session, "", err)
@@ -1577,8 +1645,18 @@ def launch(batch, a, run, attempt, resume, ev):
         ):
             (raw / "cli.primary.stderr").write_text(err_signal, encoding="utf-8")
             code, session, started, lines, err = _run_reviewer_once(fallback_cmd)
+            single_effective = _extract_model_arg(fallback_cmd)
+            single_used_fb = True
             if code == 0:
                 ok_resp, session, text, err_msg = _extract_response_from_lines(lines, session)
+        if pre_mr_execution is not None:
+            pre_mr_execution["role_models"] = {
+                "single": {
+                    "configured": single_configured,
+                    "effective": single_effective,
+                    "fallback_used": single_used_fb,
+                }
+            }
         (raw / "cli.exit").write_text(f"{code}\n")
         if code != 0:
             if started and not batch.get("allow_rerun", False):
