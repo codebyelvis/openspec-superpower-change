@@ -1,0 +1,54 @@
+# Change: Harden v3.0 Batch 1 Authorization, High-Severity Evidence Closure, and Pre-MR Downgrade Guards
+
+Author: elvis. Revision: draft-v2 (incorporating Codex GPT-6.3 Astra Proposal Review P1-01..P1-05 and P2-01..P2-04). Status: pending approval.
+
+## Why
+
+Two rounds of independent adversarial architecture review and Proposal Review against the current baseline confirmed five concrete gaps that MUST be closed before v3.0 deduplication (Batch 2) or default review-tier downgrades (Batch 3):
+
+1. **B1.1 · Production runtime pollution (`scripts/autoloop_ctl.py:72, 127, 815-900, 1133`)**: `ensure_installed()` writes directly to default `${AUTOLOOP_HOME:-~/.agent-autoloop}/plugins/govpi/`, rewrites `rules.json`, invokes `launchctl kickstart` on a fixed `LAUNCHD_LABEL` independent of `AUTOLOOP_HOME`, and `cmd_run()` emits events into the production daemon even from an isolated Git worktree or custom `AUTOLOOP_STATE_ROOT`.
+2. **B1.2 · Track 3 approval bypass and existing spec conflict (`scripts/autoloop_ctl.py:627-657, 737-789, 1015-1135`, `openspec/specs/skill-workflow-governance/spec.md:1667-1669`)**: `match_project_req()` returns `status: "ready"` for unapproved `openspec/changes/<change-id>/` proposals, drops `verify_mode: real`, omits delta specs from approval binding, lacks binding inheritance for protected-repo external workbench `specs/<change-id>/`-derived `docs/req/*.md` files, and `cmd_run()` skips `scope-locks` (`L1040`) while running `ensure_installed()` (`L1133`) before full contract/approval checks. In addition, the active spec currently states `OpenSpec-change sources SHALL NOT read allowed_paths` (`spec.md:1668-1669`), so this change MUST use `MODIFIED Requirements` to align the governing contract cleanly.
+3. **B1.3 · Silent loss of high-severity (`P0`/`P1`) candidates and consumer gap (`scripts/pre_mr_review.py:694-770, 816-822`, `scripts/gov_runner.py:1022`, `scripts/autoloop_ctl.py:988-1007`)**: `validate_arbitration()` receives only candidate counts and accepts bare `"insufficient evidence"` rejections of raw `P0`/`P1` candidates without verifiable refutation; `partition_pre_mr_findings()` silently drops in-scope `P0`/`P1` with `confidence < 80` into `filtered_out`; `gov_runner.py` lacks `failure_kind: "needs_human_verify"` + `auto_repair_allowed: false`; and `collect_result()` drops those control fields before reaching CLI outputs and `autoloop/SKILL.md` (`L82-88`).
+4. **B1.4 · Unsafe `pre-mr` single-pass downgrades (`scripts/pre_mr_review.py:230-251`, `scripts/gov_runner.py:1417`)**: `should_use_dual_pre_mr()` treats all `.md` files and `tests/` paths as non-business, downgrading `SKILL.md`, `AGENTS.md`, and `tests/fixtures/schema.sql` to single-pass review; explicit `single` can bypass mandatory high-risk checks and the missing-engine check (`gov_runner.py:1417`) covers only `auto`/`dual`.
+5. **B1.6 · Over-generalized prose and brittle numeric thresholds in pending reference edits**: The uncommitted `2026-12-21` edits in `references/{autoloop-req-acceptance,autoloop-review-hunt,proposal-workflow}.md` include `new ⊇ old` (which can freeze historical bugs during intentional corrections), a blanket ban on stacked timeout wrappers (which conflicts with layered budgets inheriting a shared deadline), and rigid numeric thresholds (`>2x`, `>80 lines`, `>=3 branches`, `20-30 line` helper).
+
+**Independent Read-Only Probe Result (B1.7 · completed `2026-12-21`)**: In this single test run using a temporary `HOME` with an isolated `.gemini/GEMINI.md` sentinel and zero credential copying, `agy --no-server --disable-slash-commands --model gemini-4-carbon-low --output-format json --print-timeout 30s` failed at authentication (`EXIT_A=1`, JSON `"authentication failed or timed out"`, stderr `"Authentication required"`). Therefore, **rule-file isolation was not verified in this run** (without making broader claims about all possible native configurations). Per the agreed exit condition, `ablation_bench.py` will be downgraded to prompt-framing comparison only, and `check_harness.py` will reject prompt-framing ablation records as rule-retirement evidence.
+
+## What Changes
+
+### Repository Changes (`openspec-superpower-change`)
+
+- **B1.1 (`scripts/autoloop_ctl.py`)**: Add `AUTOLOOP_HOME` override and isolate all four runtime boundaries (plugin/rule files, state directory, fixed `LAUNCHD_LABEL` service lifecycle, and daemon event emission) when running from a linked Git worktree or custom `AUTOLOOP_STATE_ROOT` / `AUTOLOOP_HOME`. Do **not** add any `--allow-prod-install` or `AUTOLOOP_ALLOW_PROD_INSTALL` bypass switch; fail closed `BLOCKED` when an isolated runtime is unavailable.
+- **B1.2 (`scripts/autoloop_ctl.py`, `scripts/gov_runner.py`, delta spec `MODIFIED`)**: Modify `Optional deterministic path allowlist for autoloop requirements` so OpenSpec and Track-3-derived sources inherit optional `allowed_paths` and bind them into `scope-locks/` and `contract_digest`. Persist external Track 3 approval records under `STATE_ROOT/approvals/<canonical_key>.json` covering `proposal.md`, `design.md`, extracted `tasks.md` verification commands, and all active `specs/<capability>/spec.md` delta files (ignoring only `- [ ]`/`- [x]` checkboxes and explicit audit-header timestamps `approved_at`/`updated_at`, preserving semantic business dates). Require Track-3-derived `docs/req/*.md` files to inherit `contract_kind`, `parent_change_id`, `approval_reference`, and `contract_digest`. Make approval verification mandatory across all three checkpoints (pre-dispatch before `ensure_installed()`, pre-verification, pre-signoff). Reject self-certified `--source host-confirmed` strings.
+- **B1.3 (`scripts/pre_mr_review.py`, `scripts/gov_runner.py`, `scripts/autoloop_ctl.py`)**: Pass raw Reviewer A/B candidates with stable mapping into `validate_arbitration()`; require verifiable source/fact refutation for `P0`/`P1` `rejected`; treat `needs_verification` strictly as an intermediate state transitioning to `needs_human_verify` after at most 1 targeted supplement turn; stop silently dropping in-scope `P0`/`P1` with `confidence < threshold` into `filtered_out`; emit `"verdict": "FAIL"`, `"failure_kind": "needs_human_verify"`, `"unresolved_high_severity_count"`, and `"auto_repair_allowed": false` in `receipt.json`; and propagate those control fields through `collect_result()`, synchronous `run`, asynchronous `status`, and reports.
+- **B1.4 (`scripts/pre_mr_review.py`, `scripts/gov_runner.py`)**: Replace broad `.md`/`tests/` exclusions in `should_use_dual_pre_mr()` with a strict positive allowlist (excluding governance files, prompts, schemas, migrations, deploy/security configs, shared fixtures, and assertion weakenings; keeping dual review whenever absence of weakening cannot be proven). Do **not** add `allow_experimental_single` to formal execution entrypoints (keep single-pass experiments strictly in `review_bench.py`); enforce mandatory high-risk escalation ahead of ordinary `single` and extend the fail-closed missing-engine guard (`gov_runner.py:1417`) to `single` as well as `auto`/`dual`.
+- **B1.6 (`references/{autoloop-req-acceptance,autoloop-review-hunt,proposal-workflow}.md`)**: Tighten the pending `2026-12-21` reference refinements (replace `new ⊇ old`, clarify single total time-budget authority with inherited remaining budget, remove rigid numeric thresholds, and document the `auto_repair_allowed: false` / `needs_human_verify` stop rule) while preserving all 12 `INVARIANT_ANCHORS` and the `8`-file / `<= 1,000`-line budget; rebuild `distribution/codex-plugin/**` and `skills/**`.
+
+### Coordinated Local Host Updates (Decoupled From Open-Source Repo)
+
+- **B1.5 (`~/.gemini/harness/scripts/review_bench.py`)**: Route replays through the real tier-selection entrypoint and add structured per-item golden matching (`matched`, `missed`, `evidence_gap_blocked`, `additional_confirmed`, `false_positive`, `inconclusive`) verified via offline scoring tests on fixed historical artifacts.
+- **B1.7 (`~/.gemini/harness/scripts/ablation_bench.py`, `check_harness.py`)**: Mark `ablation_bench.py` prompt-framing-only and ensure `check_harness.py` (`L444-451`) rejects prompt-framing ablation entries as `retirement_basis: "ablation-internalized"` evidence (with regression tests in `test_harness_v2.py`).
+- **Consumer & Host Safety (`~/.gemini/harness/skills/autoloop/SKILL.md`, `check_harness.py`, `harness-guard.py`, `test_harness_v2.py`, `SIM.md`)**: Update `autoloop/SKILL.md` (`L82-88`) to stop immediately without auto-repair when `auto_repair_allowed` is `false` or `failure_kind == "needs_human_verify"`; warn when the symlinked main skill repo is dirty or off expected branch/HEAD; protect `STATE_ROOT/approvals/` alongside `scope-locks/` in `harness-guard.py`; record B1.7 probe observation in `SIM.md`.
+
+## Impact
+
+- **Affected specs**: `skill-workflow-governance` (`MODIFIED` + `ADDED` requirements):
+  - `MODIFIED`: `Optional deterministic path allowlist for autoloop requirements` (replaces `OpenSpec-change sources SHALL NOT read allowed_paths` and aligns `tests/test_autoloop_intent_scope_gates.py:401`);
+  - `ADDED`: 5 new requirements covering B1.1, B1.2, B1.3, B1.4, and B1.6.
+- **Affected repository files**:
+  - `scripts/autoloop_ctl.py`
+  - `scripts/pre_mr_review.py`
+  - `scripts/gov_runner.py`
+  - `references/autoloop-req-acceptance.md`, `references/autoloop-review-hunt.md`, `references/proposal-workflow.md`
+  - `tests/test_autoloop_intent_scope_gates.py` (update `:401` expectation + add positive/negative cases), `tests/test_pre_mr_review.py`, `tests/test_gov_runner_git_capture.py`
+  - Rebuilt `distribution/codex-plugin/**` and `skills/**` via existing build scripts
+  - Closeout ledgers (`CHANGELOG.md`, `docs/iteration/{BACKLOG,CURRENT,LOG}.md`)
+- **Strictly unchanged**: `SKILL.md`, `Non-Negotiables`, trigger scope, Three-Track routing, `references/openspec-decision-rule.md`, `references/completion-and-evidence.md`, `references/shared-global-governance.md`, `references/self-evolution-rule.md`, `references/cross-cli-sync.md`, `scripts/validate_cross_cli_sync.py`, `scripts/legacy_handoff_validator.py`, `CCG v7`, and the `8`-file / `<= 1,000`-line `references/*.md` ceiling.
+- **Hard non-goals (deferred to Batch 2 / Batch 3)**: No `GEMINI.md` byte-budget cut, no `harness-guard.py` L0 restructuring or `Stop` guard refactor, no `gov_runner.py:launch()` decomposition, no `Tier 1` default production downgrade or Arbiter skipping, no `validate_cross_cli_sync.py` rewrite, and no `stable/dev` symlink manager.
+
+## Approval Status
+
+- `change-id`: `harden-v3-batch1-auth-evidence-closure`
+- Strict validation result: `PASS` (`openspec validate harden-v3-batch1-auth-evidence-closure --strict`)
+- [x] Proposal reviewed (`draft-v2` — Codex R2 `APPROVED WITH MINOR AMENDMENTS`)
+- [x] Explicit user approval received (`已批准 harden-v3-batch1-auth-evidence-closure`)

@@ -69,16 +69,68 @@ def resolve_pre_mr_role_models(models_cfg: dict[str, str], explicit_model: str =
     }
 
 
-AL_HOME = Path.home() / ".agent-autoloop"
+DEFAULT_AL_HOME = Path.home() / ".agent-autoloop"
+DEFAULT_STATE_ROOT = Path.home() / ".local/state/governed-cli-autoloop/runtime"
+AL_HOME = Path(os.environ.get("AUTOLOOP_HOME") or DEFAULT_AL_HOME)
 RULES_FILE = AL_HOME / "rules.json"
 PLUG_DIR = AL_HOME / "plugins" / "govpi"
-STATE_ROOT = Path(os.environ.get("AUTOLOOP_STATE_ROOT") or (Path.home() / ".local/state/governed-cli-autoloop/runtime"))
+STATE_ROOT = Path(os.environ.get("AUTOLOOP_STATE_ROOT") or DEFAULT_STATE_ROOT)
 BATCHES_DIR = STATE_ROOT / "batches"
 LEDGER_DIR = STATE_ROOT / "ledger"
 EVIDENCE_DIR = STATE_ROOT / "evidence"
 BACKUPS_DIR = STATE_ROOT / "backups"
 SCOPE_LOCKS_DIR = STATE_ROOT / "scope-locks"
+APPROVALS_DIR = STATE_ROOT / "approvals"
+_INITIAL_APPROVALS_DIR = APPROVALS_DIR
 INDEX_FILE = STATE_ROOT / "project-index.json"
+
+
+def _effective_approvals_dir() -> Path:
+    if APPROVALS_DIR != _INITIAL_APPROVALS_DIR:
+        return APPROVALS_DIR
+    return STATE_ROOT / "approvals"
+
+
+def _derived_registry_file() -> Path:
+    return _effective_approvals_dir() / "_derived_registry.json"
+
+
+def _is_linked_worktree(path: Path) -> bool:
+    cur = path.resolve()
+    for _ in range(12):
+        marker = cur / ".git"
+        if marker.is_file():
+            return True
+        if marker.is_dir():
+            return False
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def _require_non_prod_state_write(target_path: Path, op_name: str) -> None:
+    if not _runtime_isolation_state()["isolated"]:
+        return
+    prod_real = Path(os.path.realpath(str(DEFAULT_STATE_ROOT)))
+    tgt_real = Path(os.path.realpath(str(target_path)))
+    if tgt_real == prod_real or prod_real in tgt_real.parents:
+        raise SystemExit(
+            f"BLOCKED: isolated_runtime_mutation_forbidden: refusing {op_name} into production STATE_ROOT ({tgt_real}) "
+            "from an isolated runtime/worktree; set both AUTOLOOP_HOME and AUTOLOOP_STATE_ROOT to isolated directories"
+        )
+
+
+def _runtime_isolation_state() -> dict:
+    linked_wt = _is_linked_worktree(Path(__file__).resolve().parent)
+    custom_al_home = AL_HOME.resolve() != DEFAULT_AL_HOME.resolve()
+    custom_state_root = STATE_ROOT.resolve() != DEFAULT_STATE_ROOT.resolve()
+    return {
+        "linked_worktree": linked_wt,
+        "custom_al_home": custom_al_home,
+        "custom_state_root": custom_state_root,
+        "isolated": linked_wt or custom_al_home or custom_state_root,
+    }
 
 
 def _resolve_ai_app_req_dir() -> Path:
@@ -150,7 +202,8 @@ REAL_CHAIN_WAIVER_RE = re.compile(
 OPENSPEC_TEST_CMD_RE = re.compile(
     r"^(?:PYTHONDONTWRITEBYTECODE=1[ \t]+)?"
     r"(?:python3?[ \t]+(?:-m[ \t]+(?:unittest|pytest)\b|scripts/(?:validate_[A-Za-z0-9_]+|check_[A-Za-z0-9_]+)\.py\b)"
-    r"|pytest\b|npm[ \t]+test\b|pnpm[ \t]+(?:test|typecheck|build)\b|cargo[ \t]+test\b|go[ \t]+test\b|mvn\b[A-Za-z0-9_./: \t=-]*\btest\b)"
+    r"|pytest\b|npm[ \t]+test\b|pnpm[ \t]+(?:test|typecheck|build)\b|cargo[ \t]+test\b|go[ \t]+test\b"
+    r"|(?:/[^\s]+/)?mvn\b[A-Za-z0-9_./: \t=-]*\btest\b)"
     r"[A-Za-z0-9_./: \t=-]*$"
 )
 
@@ -232,6 +285,259 @@ def default_req_dir(cwd: Path) -> Path:
     if AI_APP_WORKBENCH_REQ_DIR.parent.is_dir() and _is_ai_app_repo(cwd):
         return AI_APP_WORKBENCH_REQ_DIR.resolve()
     return cwd.resolve() / "docs" / "req"
+
+
+def _resolve_external_specs_dir(cwd: Path) -> Path | None:
+    env_specs = (os.environ.get("AUTOLOOP_EXTERNAL_SPECS_DIR") or "").strip()
+    if env_specs:
+        cand = Path(env_specs).expanduser()
+        return cand.resolve() if cand.is_dir() else None
+    if _is_ai_app_repo(cwd):
+        cand = AI_APP_WORKBENCH_REQ_DIR.parent.parent / "specs"
+        if cand.is_dir():
+            return cand.resolve()
+    return None
+
+
+def _strip_non_semantic_contract_text(text: str) -> str:
+    """Normalize only task progress checkboxes and explicit audit-header timestamps.
+
+    Preserves all semantic business dates, deadlines, effective dates, and requirement prose.
+    """
+    normalized = (text or "").replace("\r\n", "\n")
+    normalized = re.sub(r"(?m)^([ \t]*[-*][ \t]+)\[[xX \t]\]", r"\1[ ]", normalized)
+    if normalized.startswith("---\n"):
+        end = normalized.find("\n---\n", 4)
+        body_offset = 5
+        if end == -1 and normalized.endswith("\n---"):
+            end = len(normalized) - 4
+            body_offset = 4
+        if end != -1:
+            fm_lines = [
+                ln for ln in normalized[4:end].splitlines()
+                if not re.match(r"^(?:approved_at|updated_at)[ \t]*:", ln.strip(), re.IGNORECASE)
+            ]
+            normalized = "---\n" + "\n".join(fm_lines) + "\n---\n" + normalized[end + body_offset:]
+    return normalized
+
+
+def _project_identity(cwd: Path) -> str:
+    git_top = _resolve_git_toplevel(cwd)
+    base = git_top if git_top is not None else cwd.resolve()
+    return str(base.resolve())
+
+
+def _approval_key(project_identity: str, change_id: str) -> str:
+    return hashlib.sha256(f"{project_identity}::{change_id}".encode("utf-8")).hexdigest()[:24]
+
+
+def _approval_file_path(project_identity: str, change_id: str) -> Path:
+    return _effective_approvals_dir() / f"{_approval_key(project_identity, change_id)}.json"
+
+
+def _load_derived_registry() -> dict:
+    rf = _derived_registry_file()
+    if not rf.is_file():
+        return {}
+    try:
+        obj = json.loads(rf.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"BLOCKED: derived_registry_corrupted: failed to read {rf}: {exc}")
+    if not isinstance(obj, dict):
+        raise SystemExit(f"BLOCKED: derived_registry_corrupted: {rf} must contain a JSON object")
+    req_fields = ("parent_change_id", "project_identity", "change_dir", "approval_key")
+    for k, v in obj.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(v, dict):
+            raise SystemExit(f"BLOCKED: derived_registry_corrupted: invalid entry for {k!r} in {rf}")
+        for f in req_fields:
+            fv = v.get(f)
+            if not isinstance(fv, str) or not fv.strip():
+                raise SystemExit(
+                    f"BLOCKED: derived_registry_corrupted: invalid entry for {k!r} in {rf} (missing/invalid {f!r})"
+                )
+    return obj
+
+
+def _save_derived_registry(reg: dict) -> None:
+    rf = _derived_registry_file()
+    rf.parent.mkdir(parents=True, exist_ok=True)
+    tmp = rf.with_name(f"{rf.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    tmp.replace(rf)
+
+
+def _register_derived_req(req_path: Path, *, parent_change_id: str, project_identity: str, change_dir: Path, approval_key: str) -> None:
+    canon_req = str(_canonical_req_path(req_path))
+    reg = _load_derived_registry()
+    reg[canon_req] = {
+        "parent_change_id": parent_change_id,
+        "project_identity": project_identity,
+        "change_dir": str(change_dir.resolve()),
+        "approval_key": approval_key,
+        "registered_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    _save_derived_registry(reg)
+
+
+def _compute_track3_contract_digest(
+    change_dir: Path,
+    *,
+    allowed_paths: list[str],
+    verify_mode: str,
+    real_evidence_pattern: str,
+    verify_cmds: list[str],
+    accept_text: str,
+    user_constraints: str,
+) -> str:
+    delta_specs: dict[str, str] = {}
+    specs_root = change_dir / "specs"
+    if specs_root.is_dir():
+        for sp in sorted(specs_root.glob("*/spec.md")):
+            if sp.is_file():
+                rel = sp.relative_to(change_dir).as_posix()
+                delta_specs[rel] = _strip_non_semantic_contract_text(sp.read_text(encoding="utf-8"))
+    prop_p = change_dir / "proposal.md"
+    design_p = change_dir / "design.md"
+    payload = {
+        "proposal_md": _strip_non_semantic_contract_text(prop_p.read_text(encoding="utf-8")) if prop_p.is_file() else "",
+        "design_md": _strip_non_semantic_contract_text(design_p.read_text(encoding="utf-8")) if design_p.is_file() else "",
+        "delta_specs": delta_specs,
+        "verify_cmds": list(verify_cmds),
+        "allowed_paths": list(allowed_paths),
+        "verify_mode": (verify_mode or "").strip().lower(),
+        "real_evidence_pattern": (real_evidence_pattern or "").strip(),
+        "accept_text": _strip_non_semantic_contract_text(accept_text).strip(),
+        "user_constraints": _strip_non_semantic_contract_text(user_constraints).strip(),
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _detect_track3_change_dir(path: Path) -> Path | None:
+    resolved = path.resolve()
+    parent = resolved.parent if resolved.is_file() else resolved
+    if (parent / "proposal.md").is_file() and (
+        parent.parent.name == "changes"
+        and parent.parent.parent.name == "openspec"
+        or parent.parent.name == "specs"
+    ):
+        return parent
+    return None
+
+
+def _normalize_track3_contract(cwd: Path, change_dir: Path, *, is_external_workbench: bool = False) -> dict:
+    prop_path = change_dir / "proposal.md"
+    parsed_prop = parse_req_markdown(prop_path) if prop_path.is_file() else {
+        "req_id": change_dir.name,
+        "verify_mode": "",
+        "real_evidence_pattern": "",
+        "user_constraints": "",
+        "agent_assumptions": "",
+        "allowed_paths_raw": None,
+        "verify_cmd": "",
+    }
+    raw_ap = parsed_prop.get("allowed_paths_raw")
+    allowed_paths = _validate_allowed_paths(raw_ap) if raw_ap is not None else []
+    verify_mode, real_evidence_pattern = _validate_verify_mode_and_pattern(
+        parsed_prop.get("verify_mode") or "",
+        parsed_prop.get("real_evidence_pattern") or "",
+    )
+    extra_cmds = _extract_openspec_verify_cmds(change_dir)
+    if is_external_workbench:
+        verify_cmds = list(extra_cmds)
+        accept_text = f"满足工作台外部提案 specs/{change_dir.name}/ 下 proposal.md、design.md 与 tasks.md 的验收要求"
+        verify_argv: list[str] | None = None
+    else:
+        base_validate = f"openspec validate {change_dir.name} --strict"
+        verify_cmds = [base_validate, *extra_cmds] if extra_cmds else [base_validate]
+        accept_text = f"满足 openspec/changes/{change_dir.name}/ 下 proposal.md、design.md 与 tasks.md 的验收要求"
+        verify_argv = None if extra_cmds else ["openspec", "validate", change_dir.name, "--strict"]
+    user_constraints = (parsed_prop.get("user_constraints") or "").strip()
+    digest = _compute_track3_contract_digest(
+        change_dir,
+        allowed_paths=allowed_paths,
+        verify_mode=verify_mode,
+        real_evidence_pattern=real_evidence_pattern,
+        verify_cmds=verify_cmds,
+        accept_text=accept_text,
+        user_constraints=user_constraints,
+    )
+    proj_id = _project_identity(cwd)
+    return {
+        "change_id": change_dir.name,
+        "change_dir": str(change_dir.resolve()),
+        "project_identity": proj_id,
+        "req_path": str(prop_path.resolve()),
+        "req_id": change_dir.name,
+        "allowed_paths_raw": raw_ap,
+        "allowed_paths": allowed_paths,
+        "verify_mode": verify_mode,
+        "real_evidence_pattern": real_evidence_pattern,
+        "verify_cmds": verify_cmds,
+        "verify_cmd": " && ".join(verify_cmds),
+        "verify_argv": verify_argv,
+        "extracted_test_cmds": extra_cmds,
+        "accept": accept_text,
+        "user_constraints": user_constraints,
+        "agent_assumptions": (parsed_prop.get("agent_assumptions") or "").strip(),
+        "contract_digest": digest,
+        "is_external_workbench": is_external_workbench,
+    }
+
+
+def _verify_track3_approval(contract: dict) -> dict:
+    ap = _approval_file_path(contract["project_identity"], contract["change_id"])
+    if not ap.is_file():
+        return {"approved": False, "status": "missing", "approval_path": str(ap), "approval_sha256": "", "record": None}
+    try:
+        rec = json.loads(ap.read_text(encoding="utf-8"))
+        ap_sha = sha256_file(ap)
+    except (OSError, json.JSONDecodeError):
+        return {"approved": False, "status": "corrupted", "approval_path": str(ap), "approval_sha256": "", "record": None}
+    if not isinstance(rec, dict):
+        return {"approved": False, "status": "corrupted", "approval_path": str(ap), "approval_sha256": "", "record": None}
+    if rec.get("invalidated_reason"):
+        return {"approved": False, "status": f"invalidated:{rec.get('invalidated_reason')}", "approval_path": str(ap), "approval_sha256": ap_sha, "record": rec}
+    is_prod_state = STATE_ROOT.resolve() == DEFAULT_STATE_ROOT.resolve()
+    if is_prod_state and rec.get("state_root_isolated"):
+        return {"approved": False, "status": "isolated_approval_rejected", "approval_path": str(ap), "approval_sha256": ap_sha, "record": rec}
+    ap_source = str(rec.get("approval_source") or "").strip()
+    source_trusted = (
+        ap_source == "user-cli"
+        or (ap_source == "host-confirmed" and rec.get("host_confirmation_verified") is True)
+    )
+    if not source_trusted:
+        return {"approved": False, "status": "unverified_approval_source", "approval_path": str(ap), "approval_sha256": ap_sha, "record": rec}
+    if str(rec.get("contract_digest") or "") != str(contract.get("contract_digest") or ""):
+        return {"approved": False, "status": "digest_mismatch", "approval_path": str(ap), "approval_sha256": ap_sha, "record": rec}
+    if list(rec.get("approved_scope") or []) != list(contract.get("allowed_paths") or []):
+        return {"approved": False, "status": "scope_mismatch", "approval_path": str(ap), "approval_sha256": ap_sha, "record": rec}
+    return {"approved": True, "status": "approved", "approval_path": str(ap), "approval_sha256": ap_sha, "record": rec}
+
+
+def _invalidate_track3_approval(project_identity: str, change_id: str, reason: str) -> None:
+    ap = _approval_file_path(project_identity, change_id)
+    if not ap.is_file():
+        return
+    try:
+        rec = json.loads(ap.read_text(encoding="utf-8"))
+        if not isinstance(rec, dict):
+            return
+    except (OSError, json.JSONDecodeError):
+        return
+    rec["invalidated_reason"] = reason
+    rec["invalidated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    tmp = ap.with_name(f"{ap.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    tmp.replace(ap)
 
 
 def _resolve_git_toplevel(cwd: Path) -> Path | None:
@@ -468,6 +774,10 @@ def parse_req_markdown(path: Path) -> dict:
         "user_constraints": user_constraints,
         "agent_assumptions": agent_assumptions,
         "allowed_paths_raw": allowed_paths_raw,
+        "contract_kind": (meta.get("contract_kind") or "").strip(),
+        "parent_change_id": (meta.get("parent_change_id") or "").strip(),
+        "approval_reference": (meta.get("approval_reference") or "").strip(),
+        "contract_digest": (meta.get("contract_digest") or "").strip(),
     }
 
 
@@ -503,7 +813,122 @@ def save_index(idx: dict) -> None:
     tmp.replace(INDEX_FILE)
 
 
+def _guard_daemon_control(op_name: str) -> None:
+    iso = _runtime_isolation_state()
+    if iso["isolated"]:
+        raise SystemExit(
+            f"BLOCKED: isolated_runtime_unavailable: refusing daemon {op_name} against production "
+            "agent-autoloop from an isolated worktree or custom runtime env"
+        )
+
+
+def _resolve_derived_track3_binding(cwd: Path, req_path: Path, parsed: dict) -> dict | None:
+    """Validate and resolve Track-3-derived binding, parent approval, and inherited policy.
+
+    Shared by both match_project_req() and cmd_run() so neither surface can expose stale ready status
+    or downgrade parent allowed_paths/verify_mode/real_evidence_pattern/approval_reference.
+    """
+    reg = _load_derived_registry()
+    canon_key = str(_canonical_req_path(req_path))
+    in_reg = canon_key in reg
+    reg_entry = reg.get(canon_key)
+    partial_t3 = any(
+        parsed.get(k) for k in ("contract_kind", "parent_change_id", "approval_reference", "contract_digest")
+    )
+    if not in_reg and parsed.get("contract_kind") != "track3_derived" and not partial_t3:
+        return None
+    missing = [
+        k for k in ("contract_kind", "parent_change_id", "approval_reference", "contract_digest")
+        if not parsed.get(k)
+    ]
+    if missing or parsed.get("contract_kind") != "track3_derived":
+        raise SystemExit(
+            f"BLOCKED: derived_contract_binding_tampered: {req_path} is registered/marked as Track-3-derived "
+            f"but missing/invalid binding fields: {missing or [parsed.get('contract_kind')]}"
+        )
+    parent_cid = str(parsed["parent_change_id"])
+    if reg_entry and reg_entry.get("parent_change_id") and str(reg_entry["parent_change_id"]) != parent_cid:
+        raise SystemExit(
+            f"BLOCKED: derived_contract_binding_tampered: {req_path} parent_change_id={parent_cid!r} "
+            f"differs from registered {reg_entry['parent_change_id']!r}"
+        )
+    parent_dir: Path | None = None
+    is_ext = False
+    if reg_entry and reg_entry.get("change_dir") and Path(reg_entry["change_dir"]).is_dir():
+        parent_dir = Path(reg_entry["change_dir"]).resolve()
+        is_ext = parent_dir.parent.name == "specs"
+    else:
+        in_repo_cand = cwd / "openspec" / "changes" / parent_cid
+        ext_specs = _resolve_external_specs_dir(cwd)
+        ext_cand = (ext_specs / parent_cid) if ext_specs is not None else None
+        if in_repo_cand.is_dir() and (in_repo_cand / "proposal.md").is_file():
+            parent_dir = in_repo_cand
+        elif ext_cand is not None and ext_cand.is_dir() and (ext_cand / "proposal.md").is_file():
+            parent_dir = ext_cand
+            is_ext = True
+    if parent_dir is None:
+        raise SystemExit(f"BLOCKED: derived_contract_binding_tampered: parent Track 3 change {parent_cid!r} missing")
+    parent_contract = _normalize_track3_contract(cwd, parent_dir, is_external_workbench=is_ext)
+    if str(parsed["contract_digest"]) != str(parent_contract["contract_digest"]):
+        approval_res = {"approved": False, "status": "digest_mismatch", "approval_path": "", "approval_sha256": "", "record": None}
+    else:
+        approval_res = _verify_track3_approval(parent_contract)
+        rec = approval_res.get("record") or {}
+        expected_ref = str(rec.get("approval_reference") or "").strip()
+        if approval_res.get("approved") and expected_ref and str(parsed.get("approval_reference") or "").strip() != expected_ref:
+            approval_res = {**approval_res, "approved": False, "status": "approval_reference_mismatch"}
+
+    policy_errors: list[str] = []
+    parent_allowed = list(parent_contract.get("allowed_paths") or [])
+    raw_ap = parsed.get("allowed_paths_raw")
+    eff_allowed: list[str] = list(parent_allowed)
+    if raw_ap is not None:
+        child_allowed = _validate_allowed_paths(raw_ap)
+        if parent_allowed:
+            if not child_allowed:
+                policy_errors.append(
+                    f"derived_scope_cannot_clear_parent: derived req cannot set allowed_paths=[] when parent declares {parent_allowed!r}"
+                )
+            elif not set(child_allowed).issubset(set(parent_allowed)):
+                policy_errors.append(
+                    f"derived_scope_exceeds_parent: derived allowed_paths={child_allowed!r} exceeds parent {parent_allowed!r}"
+                )
+            else:
+                eff_allowed = child_allowed
+        else:
+            eff_allowed = child_allowed
+
+    child_vm, child_pat = _validate_verify_mode_and_pattern(
+        parsed.get("verify_mode") or "",
+        parsed.get("real_evidence_pattern") or "",
+    )
+    parent_vm = str(parent_contract.get("verify_mode") or "")
+    parent_pat = str(parent_contract.get("real_evidence_pattern") or "")
+    if parent_vm == "real" and child_vm == "unit":
+        policy_errors.append("derived_verify_mode_downgrade_forbidden: derived req cannot downgrade parent verify_mode=real to unit")
+    eff_vm = "real" if parent_vm == "real" else (child_vm or parent_vm)
+    eff_pats: list[str] = []
+    if parent_pat:
+        eff_pats.append(parent_pat)
+    if child_pat and child_pat not in eff_pats:
+        eff_pats.append(child_pat)
+
+    return {
+        "parent_change_id": parent_cid,
+        "parent_contract": parent_contract,
+        "approval": approval_res,
+        "policy_errors": policy_errors,
+        "derived_parent_allowed": parent_allowed,
+        "parent_verify_mode": parent_vm,
+        "parent_real_evidence_pattern": parent_pat,
+        "effective_allowed_paths": eff_allowed,
+        "effective_verify_mode": eff_vm,
+        "effective_real_evidence_patterns": eff_pats,
+    }
+
+
 def _update_index_entry(cwd_key: str, entry: dict) -> None:
+    _require_non_prod_state_write(INDEX_FILE, "index update")
     INDEX_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(INDEX_FILE.parent / ".index.lock", "a+", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -534,6 +959,52 @@ def cmd_init_req(args) -> int:
         getattr(args, "verify_mode", ""),
         getattr(args, "real_evidence_pattern", ""),
     )
+    contract_kind = (getattr(args, "contract_kind", "") or "").strip()
+    parent_change_id = (getattr(args, "parent_change_id", "") or "").strip()
+    approval_ref = (getattr(args, "approval_reference", "") or "").strip()
+    parent_change_dir: Path | None = None
+    parent_contract: dict | None = None
+    if contract_kind == "track3_derived" or parent_change_id:
+        if contract_kind != "track3_derived" or not parent_change_id:
+            raise SystemExit("BLOCKED: derived requirement requires both --contract-kind track3_derived and --parent-change-id")
+        if not SAFE_CHANGE_ID.match(parent_change_id):
+            raise SystemExit(f"BLOCKED: invalid --parent-change-id: {parent_change_id!r}")
+        in_repo_cand = cwd / "openspec" / "changes" / parent_change_id
+        ext_specs = _resolve_external_specs_dir(cwd)
+        ext_cand = (ext_specs / parent_change_id) if ext_specs is not None else None
+        is_ext = False
+        if in_repo_cand.is_dir() and (in_repo_cand / "proposal.md").is_file():
+            parent_change_dir = in_repo_cand
+        elif ext_cand is not None and ext_cand.is_dir() and (ext_cand / "proposal.md").is_file():
+            parent_change_dir = ext_cand
+            is_ext = True
+        else:
+            raise SystemExit(f"BLOCKED: parent Track 3 change not found: {parent_change_id!r}")
+        parent_contract = _normalize_track3_contract(cwd, parent_change_dir, is_external_workbench=is_ext)
+        parent_ap_res = _verify_track3_approval(parent_contract)
+        if not parent_ap_res["approved"]:
+            raise SystemExit(
+                f"BLOCKED: unapproved_openspec_change: cannot derive req from unapproved parent {parent_change_id!r} "
+                f"(status={parent_ap_res['status']})"
+            )
+        if not approval_ref:
+            approval_ref = str((parent_ap_res.get("record") or {}).get("approval_reference") or "")
+        parent_allowed = list(parent_contract.get("allowed_paths") or [])
+        if parent_allowed:
+            if not raw_allowed:
+                validated_allowed = list(parent_allowed)
+            elif not set(validated_allowed).issubset(set(parent_allowed)):
+                raise SystemExit(
+                    f"BLOCKED: derived_scope_exceeds_parent: derived allowed_paths={validated_allowed!r} "
+                    f"exceeds parent {parent_allowed!r}"
+                )
+        if parent_contract.get("verify_mode") == "real" and verify_mode == "unit":
+            raise SystemExit("BLOCKED: derived requirement cannot downgrade parent verify_mode=real to unit")
+        if not verify_mode and parent_contract.get("verify_mode"):
+            verify_mode = parent_contract["verify_mode"]
+        if not real_pattern and parent_contract.get("real_evidence_pattern"):
+            real_pattern = parent_contract["real_evidence_pattern"]
+
     existing_lock = _load_scope_lock(req_path)
     if existing_lock and existing_lock.get("locked_allowed_paths"):
         locked_set = set(existing_lock["locked_allowed_paths"])
@@ -550,6 +1021,11 @@ def cmd_init_req(args) -> int:
         extra_fm += f"verify_mode: {verify_mode}\n"
     if real_pattern:
         extra_fm += f"real_evidence_pattern: {json.dumps(real_pattern, ensure_ascii=False)}\n"
+    if parent_contract is not None:
+        extra_fm += "contract_kind: track3_derived\n"
+        extra_fm += f"parent_change_id: {parent_contract['change_id']}\n"
+        extra_fm += f"approval_reference: {json.dumps(approval_ref, ensure_ascii=False)}\n"
+        extra_fm += f"contract_digest: {parent_contract['contract_digest']}\n"
     summary_body = args.summary.strip()
     user_constraints = (getattr(args, "user_constraints", "") or "").strip()
     assumptions = (getattr(args, "assumptions", "") or "").strip()
@@ -567,7 +1043,17 @@ def cmd_init_req(args) -> int:
         f"## 验收标准\n\n{cmd_bullet}{args.accept.strip()}\n"
     )
     req_path.write_text(content, encoding="utf-8")
+    if parent_contract is not None and parent_change_dir is not None:
+        _require_non_prod_state_write(_derived_registry_file(), "derived registry write")
+        _register_derived_req(
+            req_path,
+            parent_change_id=parent_contract["change_id"],
+            project_identity=parent_contract["project_identity"],
+            change_dir=parent_change_dir,
+            approval_key=_approval_key(parent_contract["project_identity"], parent_contract["change_id"]),
+        )
     if validated_allowed:
+        _require_non_prod_state_write(SCOPE_LOCKS_DIR, "scope lock write")
         preserved_history = list(existing_lock.get("update_history") or []) if existing_lock else None
         _write_scope_lock(req_path, validated_allowed, origin="init-req", history=preserved_history)
 
@@ -605,8 +1091,24 @@ def cmd_update_scope(args) -> int:
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
     )
+    _require_non_prod_state_write(SCOPE_LOCKS_DIR, "update-scope")
     _update_req_frontmatter_key(req_path, "allowed_paths", json.dumps(validated_allowed, ensure_ascii=False))
     lp, payload = _write_scope_lock(req_path, validated_allowed, origin="user-confirmed-update", history=history)
+    approval_invalidated = False
+    t3_dir = _detect_track3_change_dir(req_path)
+    if t3_dir is not None:
+        cwd_hint = Path(getattr(args, "cwd", "") or os.getcwd()).resolve()
+        proj_id = _project_identity(cwd_hint)
+        _invalidate_track3_approval(proj_id, t3_dir.name, "scope_updated_requires_reapproval")
+        approval_invalidated = True
+    else:
+        parsed_u = parse_req_markdown(req_path)
+        reg_entry = _load_derived_registry().get(str(_canonical_req_path(req_path)))
+        parent_cid = parsed_u.get("parent_change_id") or (reg_entry or {}).get("parent_change_id") or ""
+        if parent_cid:
+            proj_id = (reg_entry or {}).get("project_identity") or _project_identity(Path(getattr(args, "cwd", "") or os.getcwd()).resolve())
+            _invalidate_track3_approval(proj_id, parent_cid, "scope_updated_requires_reapproval")
+            approval_invalidated = True
     print(
         json.dumps(
             {
@@ -615,7 +1117,90 @@ def cmd_update_scope(args) -> int:
                 "lock_path": str(lp),
                 "allowed_paths": validated_allowed,
                 "locked_sha256": payload["locked_sha256"],
+                "approval_invalidated": approval_invalidated,
                 "reason": reason,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_approve_change(args) -> int:
+    cwd = Path(args.cwd).resolve()
+    change_id = (args.change_id or "").strip()
+    if not SAFE_CHANGE_ID.match(change_id):
+        raise SystemExit(f"BLOCKED: invalid --change-id: {change_id!r}")
+    ref = (args.reference or "").strip()
+    if not ref:
+        raise SystemExit("BLOCKED: approve-change requires non-empty --reference recording explicit user approval")
+    is_ext = False
+    if getattr(args, "change_dir", ""):
+        change_dir = Path(args.change_dir).expanduser().resolve()
+        is_ext = change_dir.parent.name == "specs"
+    else:
+        in_repo = cwd / "openspec" / "changes" / change_id
+        ext_specs = _resolve_external_specs_dir(cwd)
+        ext_cand = (ext_specs / change_id) if ext_specs is not None else None
+        if in_repo.is_dir() and (in_repo / "proposal.md").is_file():
+            change_dir = in_repo
+        elif ext_cand is not None and ext_cand.is_dir() and (ext_cand / "proposal.md").is_file():
+            change_dir = ext_cand
+            is_ext = True
+        else:
+            raise SystemExit(f"ERROR: Track 3 change directory not found for {change_id!r}")
+    contract = _normalize_track3_contract(cwd, change_dir, is_external_workbench=is_ext)
+    raw_source = (getattr(args, "source", "") or "user-cli").strip().lower()
+    host_confirmation_verified = False
+    if raw_source == "host-confirmed":
+        # Raw CLI string cannot self-certify trusted host confirmation authority.
+        effective_source = "user-cli-unverified"
+    elif raw_source in ("user-cli", "user-cli-unverified"):
+        effective_source = raw_source
+    else:
+        effective_source = "user-cli-unverified"
+    state_isolated = STATE_ROOT.resolve() != DEFAULT_STATE_ROOT.resolve()
+    ap = _approval_file_path(contract["project_identity"], change_id)
+    _require_non_prod_state_write(ap, "approve-change")
+    ap.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "schema_version": 1,
+        "project_identity": contract["project_identity"],
+        "change_id": change_id,
+        "change_dir": contract["change_dir"],
+        "contract_digest": contract["contract_digest"],
+        "approved_scope": list(contract["allowed_paths"]),
+        "verification_policy": {
+            "verify_mode": contract["verify_mode"],
+            "real_evidence_pattern": contract["real_evidence_pattern"],
+            "verify_cmds": list(contract["verify_cmds"]),
+            "accept_sha256": hashlib.sha256(contract["accept"].encode("utf-8")).hexdigest(),
+        },
+        "approval_source": effective_source,
+        "host_confirmation_verified": host_confirmation_verified,
+        "state_root_isolated": state_isolated,
+        "approved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "approval_reference": ref,
+    }
+    tmp = ap.with_name(f"{ap.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    tmp.replace(ap)
+    print(
+        json.dumps(
+            {
+                "approved": True,
+                "approval_path": str(ap),
+                "approval_sha256": sha256_file(ap),
+                "change_id": change_id,
+                "contract_digest": contract["contract_digest"],
+                "approval_source": effective_source,
+                "host_confirmation_verified": host_confirmation_verified,
+                "state_root_isolated": state_isolated,
             },
             ensure_ascii=False,
             indent=2,
@@ -712,6 +1297,7 @@ def match_project_req(
         parsed = parse_req_markdown(cand_path)
         if parsed["status"].strip().lower() in TERMINAL_REQ_STATUSES:
             return None
+        derived_info = _resolve_derived_track3_binding(cwd, cand_path, parsed)
         if not include_stale:
             reasons, age_days = _assess_req_staleness(
                 cand_path,
@@ -731,6 +1317,27 @@ def match_project_req(
                 )
                 return None
         out = {"matched": True, "source": source, **parsed}
+        if derived_info is not None:
+            ap_res = derived_info["approval"]
+            parent_c = derived_info["parent_contract"]
+            p_errs = list(derived_info.get("policy_errors") or [])
+            if p_errs:
+                out["status"] = "blocked"
+                out["policy_errors"] = p_errs
+            else:
+                out["status"] = "ready" if ap_res["approved"] else "awaiting_approval"
+            out["approval_status"] = ap_res["status"]
+            out["approval_path"] = ap_res["approval_path"]
+            out["approval_sha256"] = ap_res["approval_sha256"]
+            out["change_dir"] = parent_c["change_dir"]
+            if not p_errs:
+                if derived_info["effective_allowed_paths"]:
+                    out["allowed_paths_raw"] = json.dumps(derived_info["effective_allowed_paths"], ensure_ascii=False)
+                if derived_info["effective_verify_mode"]:
+                    out["verify_mode"] = derived_info["effective_verify_mode"]
+                if derived_info["effective_real_evidence_patterns"]:
+                    out["real_evidence_pattern"] = derived_info["effective_real_evidence_patterns"][0]
+                    out["required_real_evidence_patterns"] = list(derived_info["effective_real_evidence_patterns"])
         if skipped_stale:
             out["skipped_stale"] = skipped_stale
         return out
@@ -752,11 +1359,18 @@ def match_project_req(
             if hit is not None:
                 return hit
 
+    track3_sources: list[tuple[Path, bool]] = []
     changes_dir = cwd / "openspec" / "changes"
     if changes_dir.is_dir():
+        track3_sources.append((changes_dir, False))
+    ext_specs_dir = _resolve_external_specs_dir(cwd)
+    if ext_specs_dir is not None and ext_specs_dir.is_dir():
+        track3_sources.append((ext_specs_dir, True))
+
+    for root_dir, is_ext in track3_sources:
         active_dirs = sorted(
             [
-                d for d in changes_dir.iterdir()
+                d for d in root_dir.iterdir()
                 if d.is_dir() and d.name != "archive" and SAFE_CHANGE_ID.match(d.name) and (d / "proposal.md").is_file()
             ],
             key=lambda p: p.stat().st_mtime,
@@ -766,23 +1380,31 @@ def match_project_req(
             tasks_p = ch_dir / "tasks.md"
             if tasks_p.is_file() and "- [ ]" not in tasks_p.read_text(encoding="utf-8"):
                 continue
-            base_validate = f"openspec validate {ch_dir.name} --strict"
-            extra_cmds = _extract_openspec_verify_cmds(ch_dir)
+            contract = _normalize_track3_contract(cwd, ch_dir, is_external_workbench=is_ext)
+            ap_res = _verify_track3_approval(contract)
             result: dict = {
                 "matched": True,
-                "source": "openspec_change",
-                "req_path": str((ch_dir / "proposal.md").resolve()),
-                "req_id": ch_dir.name,
-                "status": "ready",
-                "verify_cmd": " && ".join([base_validate, *extra_cmds]) if extra_cmds else base_validate,
-                "accept": f"满足 openspec/changes/{ch_dir.name}/ 下 proposal.md、design.md 与 tasks.md 的验收要求",
-                "agent_assumptions": "",
-                "allowed_paths_raw": None,
+                "source": "external_workbench_spec" if is_ext else "openspec_change",
+                "req_path": contract["req_path"],
+                "req_id": contract["change_id"],
+                "change_dir": contract["change_dir"],
+                "status": "ready" if ap_res["approved"] else "awaiting_approval",
+                "approval_status": ap_res["status"],
+                "approval_path": ap_res["approval_path"],
+                "approval_sha256": ap_res["approval_sha256"],
+                "contract_digest": contract["contract_digest"],
+                "verify_cmd": contract["verify_cmd"],
+                "verify_mode": contract["verify_mode"],
+                "real_evidence_pattern": contract["real_evidence_pattern"],
+                "accept": contract["accept"],
+                "user_constraints": contract["user_constraints"],
+                "agent_assumptions": contract["agent_assumptions"],
+                "allowed_paths_raw": contract["allowed_paths_raw"],
             }
-            if extra_cmds:
-                result["extracted_test_cmds"] = extra_cmds
-            else:
-                result["verify_argv"] = ["openspec", "validate", ch_dir.name, "--strict"]
+            if contract["extracted_test_cmds"]:
+                result["extracted_test_cmds"] = contract["extracted_test_cmds"]
+            elif contract["verify_argv"]:
+                result["verify_argv"] = contract["verify_argv"]
             if skipped_stale:
                 result["skipped_stale"] = skipped_stale
             return result
@@ -813,6 +1435,12 @@ def worker_name() -> str:
 
 
 def ensure_installed() -> dict:
+    iso = _runtime_isolation_state()
+    if iso["isolated"] and not (iso["custom_al_home"] and iso["custom_state_root"]):
+        raise SystemExit(
+            "BLOCKED: isolated_runtime_mutation_forbidden: refusing to mutate production AUTOLOOP_HOME plugins, "
+            "rules.json, launchctl service, or DEFAULT_STATE_ROOT from an isolated runtime/worktree"
+        )
     for d in (BATCHES_DIR, LEDGER_DIR, EVIDENCE_DIR, BACKUPS_DIR):
         d.mkdir(parents=True, exist_ok=True)
     PLUG_DIR.mkdir(parents=True, exist_ok=True)
@@ -855,41 +1483,52 @@ def ensure_installed() -> dict:
         install_file.write_text(install_cfg, encoding="utf-8")
         changed = True
 
-    rules = json.loads(RULES_FILE.read_text(encoding="utf-8"))
-    desired_agent = {
-        "name": "受控验收与独立审查AGY",
-        "worker": worker_name(),
-        "use": "govpi",
-        "access": "read",
-        "timeout": 60,
-    }
-    desired_rule = {
-        "name": "受控日常验收闭环",
-        "when": {"source": "local", "types": ["gov.verify.*"]},
-        "to": "gov-pi",
-        "cwd": str(STATE_ROOT),
-        "prompt": "受控日常验收批次；gov_runner.py 严格按 context.json subject 对应的隔离批次合同执行。",
-    }
     rules_changed = False
-    if rules.get("agents", {}).get("gov-pi") != desired_agent:
-        rules.setdefault("agents", {})["gov-pi"] = desired_agent
-        rules_changed = True
-    existing_idx = next((i for i, r in enumerate(rules.get("rules", [])) if r.get("to") == "gov-pi"), None)
-    if existing_idx is None:
-        rules.setdefault("rules", []).append(desired_rule)
-        rules_changed = True
-    elif rules["rules"][existing_idx] != desired_rule:
-        rules["rules"][existing_idx] = desired_rule
-        rules_changed = True
+    if RULES_FILE.is_file():
+        rules = json.loads(RULES_FILE.read_text(encoding="utf-8"))
+        desired_agent = {
+            "name": "受控验收与独立审查AGY",
+            "worker": worker_name(),
+            "use": "govpi",
+            "access": "read",
+            "timeout": 60,
+        }
+        desired_rule = {
+            "name": "受控日常验收闭环",
+            "when": {"source": "local", "types": ["gov.verify.*"]},
+            "to": "gov-pi",
+            "cwd": str(STATE_ROOT),
+            "prompt": "受控日常验收批次；gov_runner.py 严格按 context.json subject 对应的隔离批次合同执行。",
+        }
+        if rules.get("agents", {}).get("gov-pi") != desired_agent:
+            rules.setdefault("agents", {})["gov-pi"] = desired_agent
+            rules_changed = True
+        existing_idx = next((i for i, r in enumerate(rules.get("rules", [])) if r.get("to") == "gov-pi"), None)
+        if existing_idx is None:
+            rules.setdefault("rules", []).append(desired_rule)
+            rules_changed = True
+        elif rules["rules"][existing_idx] != desired_rule:
+            rules["rules"][existing_idx] = desired_rule
+            rules_changed = True
 
-    if rules_changed:
-        ts = time.strftime("%Y%m%d-%H%M%S")
-        shutil.copy2(RULES_FILE, BACKUPS_DIR / f"rules.json.{ts}.bak")
-        tmp = RULES_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(RULES_FILE)
+        if rules_changed:
+            ts = time.strftime("%Y%m%d-%H%M%S")
+            shutil.copy2(RULES_FILE, BACKUPS_DIR / f"rules.json.{ts}.bak")
+            tmp = RULES_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(RULES_FILE)
 
     restarted = False
+    if iso["isolated"]:
+        # Isolated worktree / custom AUTOLOOP_HOME MUST NEVER restart fixed production LAUNCHD_LABEL.
+        return {
+            "plugin_updated": changed,
+            "rules_updated": rules_changed,
+            "service_restarted": False,
+            "isolated_dev_mode": True,
+            "daemon_available": False,
+        }
+
     if changed:
         subprocess.run(["launchctl", "kickstart", "-k", LAUNCHD_LABEL], check=True, capture_output=True)
         time.sleep(2.5)
@@ -972,8 +1611,14 @@ def collect_result(batch_id: str) -> dict:
     receipt_file = ev / "receipt.json"
     abort_file = ev / "report-abort.md"
     if state == "queued" and (ev / "attempt-1/cli.exit").is_file():
-        subprocess.run(AL_CMD + ["stop", run_id], capture_output=True, text=True, timeout=15)
-        return {"batch_id": batch_id, "run_id": run_id, "state": "cancelled", "verdict": "BLOCKED", "summary": summary}
+        return {
+            "batch_id": batch_id,
+            "run_id": run_id,
+            "state": "queued_after_attempt",
+            "verdict": "BLOCKED",
+            "reason": "run re-queued after attempt-1 cli.exit; explicit stop required (status is read-only)",
+            "summary": summary,
+        }
     if state not in ("done", "cancelled", "nothing", "failed"):
         return {"batch_id": batch_id, "run_id": run_id, "state": state or "running", "verdict": "RUNNING"}
     if abort_file.is_file():
@@ -1004,6 +1649,13 @@ def collect_result(batch_id: str) -> dict:
             "report_path": rc.get("report_path"),
             "report_sha256": rc.get("report_sha256"),
             "first_line": rc.get("first_line"),
+            "unresolved_high_severity_count": int(rc.get("unresolved_high_severity_count") or 0),
+            "auto_repair_allowed": bool(
+                rc.get(
+                    "auto_repair_allowed",
+                    rc.get("failure_kind") not in ("needs_human_verify", "approval_drift"),
+                )
+            ),
         }
     return {"batch_id": batch_id, "run_id": run_id, "state": state, "verdict": "BLOCKED", "summary": summary}
 
@@ -1027,9 +1679,66 @@ def cmd_run(args) -> int:
         if not matched.get("matched"):
             print(json.dumps(matched, ensure_ascii=False, indent=2))
             return 2
+        if matched.get("policy_errors"):
+            raise SystemExit(f"BLOCKED: {'; '.join(matched['policy_errors'])}")
+        if matched.get("status") == "blocked":
+            raise SystemExit(f"BLOCKED: requirement {matched.get('req_path')} is blocked")
         matched_source = matched["source"]
         req_path = Path(matched["req_path"]).resolve()
-        parsed = matched
+        if matched_source not in ("openspec_change", "external_workbench_spec"):
+            parsed = parse_req_markdown(req_path)
+        else:
+            parsed = matched
+
+    is_track3_contract = False
+    track3_contract: dict | None = None
+    track3_approval: dict | None = None
+    derived_parent_allowed: list[str] = []
+    if matched_source in ("openspec_change", "external_workbench_spec"):
+        t3_dir = Path(parsed["change_dir"]).resolve() if parsed.get("change_dir") else _detect_track3_change_dir(req_path)
+        if t3_dir is not None:
+            is_track3_contract = True
+            track3_contract = _normalize_track3_contract(
+                cwd, t3_dir, is_external_workbench=(matched_source == "external_workbench_spec")
+            )
+            parsed = {**parsed, **track3_contract}
+    elif matched_source == "explicit_arg":
+        t3_dir = _detect_track3_change_dir(req_path)
+        if t3_dir is not None:
+            is_track3_contract = True
+            is_ext = t3_dir.parent.name == "specs"
+            matched_source = "external_workbench_spec" if is_ext else "openspec_change"
+            track3_contract = _normalize_track3_contract(cwd, t3_dir, is_external_workbench=is_ext)
+            parsed = {**parsed, **track3_contract}
+
+    derived_info: dict | None = None
+    derived_parent_verify_mode = ""
+    derived_parent_real_pattern = ""
+    if not is_track3_contract:
+        derived_info = _resolve_derived_track3_binding(cwd, req_path, parsed)
+        if derived_info is not None:
+            is_track3_contract = True
+            track3_contract = derived_info["parent_contract"]
+            if derived_info["approval"]["status"] == "digest_mismatch":
+                raise SystemExit(
+                    f"BLOCKED: approval_digest_mismatch: derived req {req_path} digest differs from parent {derived_info['parent_change_id']!r}"
+                )
+            if derived_info.get("policy_errors"):
+                raise SystemExit(f"BLOCKED: {'; '.join(derived_info['policy_errors'])}")
+            derived_parent_allowed = derived_info["derived_parent_allowed"]
+            derived_parent_verify_mode = derived_info["parent_verify_mode"]
+            derived_parent_real_pattern = derived_info["parent_real_evidence_pattern"]
+
+    if is_track3_contract and track3_contract is not None:
+        if derived_info is not None:
+            track3_approval = derived_info["approval"]
+        else:
+            track3_approval = _verify_track3_approval(track3_contract)
+        if not track3_approval["approved"]:
+            raise SystemExit(
+                f"BLOCKED: unapproved_openspec_change: {track3_contract['change_id']} requires valid external approval "
+                f"(status={track3_approval['status']}, approval_path={track3_approval['approval_path']})"
+            )
 
     allowed_paths: list[str] = []
     scope_lock_status = "unlocked"
@@ -1037,78 +1746,137 @@ def cmd_run(args) -> int:
     scope_lock_sha256 = ""
     scope_lock_path = ""
     scope_update_note = ""
-    if matched_source != "openspec_change":
-        raw_ap = parsed.get("allowed_paths_raw")
-        if raw_ap is not None:
-            allowed_paths = _validate_allowed_paths(raw_ap)
-        lock = _load_scope_lock(req_path)
-        if lock is not None:
-            locked_paths = list(lock.get("locked_allowed_paths") or [])
-            hist = list(lock.get("update_history") or [])
-            if locked_paths:
-                locked_set = set(locked_paths)
-                if not allowed_paths or not set(allowed_paths).issubset(locked_set):
-                    raise SystemExit(
-                        f"BLOCKED: scope_allowlist_tampered: current allowed_paths={allowed_paths!r} widens or removes "
-                        f"locked allowlist {locked_paths!r}; obtain explicit user approval and run "
-                        f"`autoloop_ctl.py update-scope --req {req_path} --confirm-reason <reason>`"
-                    )
-                scope_lock_path = str(_scope_lock_path(req_path).resolve())
-                scope_lock_sha256 = str(lock.get("locked_sha256") or _scope_lock_sha256(locked_paths))
-                scope_lock_origin = str(lock.get("origin") or "")
-                scope_lock_status = "locked" if allowed_paths == locked_paths else "narrowed"
-            elif allowed_paths:
-                lp, new_lock = _write_scope_lock(req_path, allowed_paths, origin="first-run-tofu", history=hist)
-                scope_lock_path = str(lp.resolve())
-                scope_lock_sha256 = new_lock["locked_sha256"]
-                scope_lock_origin = "first-run-tofu"
-                scope_lock_status = "locked"
-            else:
-                scope_lock_path = str(_scope_lock_path(req_path).resolve())
-                scope_lock_sha256 = str(lock.get("locked_sha256") or _scope_lock_sha256([]))
-                scope_lock_origin = str(lock.get("origin") or "")
-                scope_lock_status = "unlocked"
-
-            notes: list[str] = []
-            if hist or scope_lock_origin == "user-confirmed-update":
-                scope_lock_status = "user_updated"
-                for idx_h, entry_h in enumerate(hist, start=1):
-                    notes.append(
-                        f"- 白名单变更审计（user_updated #{idx_h}）：{entry_h.get('previous')} -> {entry_h.get('next')}，"
-                        f"确认理由：{entry_h.get('reason')}\n"
-                    )
-                if not hist:
-                    notes.append("- 白名单变更审计（user_updated）：已通过 `update-scope` 更新范围锁\n")
-            if scope_lock_origin == "first-run-tofu":
-                notes.append(
-                    "- 范围锁来源（scope_lock_origin）：`first-run-tofu`（首次运行自动落锁，请核对当前 `allowed_paths` 与需求约束一致）\n"
+    raw_ap = parsed.get("allowed_paths_raw")
+    if raw_ap is not None:
+        allowed_paths = _validate_allowed_paths(raw_ap)
+    if derived_parent_allowed:
+        if raw_ap is None:
+            allowed_paths = list(derived_parent_allowed)
+        elif not allowed_paths:
+            raise SystemExit(
+                f"BLOCKED: derived_scope_cannot_clear_parent: derived req cannot set allowed_paths=[] "
+                f"when parent declares {derived_parent_allowed!r}"
+            )
+        elif not set(allowed_paths).issubset(set(derived_parent_allowed)):
+            raise SystemExit(
+                f"BLOCKED: derived_scope_exceeds_parent: derived allowed_paths={allowed_paths!r} "
+                f"exceeds parent {derived_parent_allowed!r}"
+            )
+    lock = _load_scope_lock(req_path)
+    if lock is not None:
+        locked_paths = list(lock.get("locked_allowed_paths") or [])
+        hist = list(lock.get("update_history") or [])
+        if locked_paths:
+            locked_set = set(locked_paths)
+            if not allowed_paths or not set(allowed_paths).issubset(locked_set):
+                raise SystemExit(
+                    f"BLOCKED: scope_allowlist_tampered: current allowed_paths={allowed_paths!r} widens or removes "
+                    f"locked allowlist {locked_paths!r}; obtain explicit user approval and run "
+                    f"`autoloop_ctl.py update-scope --req {req_path} --confirm-reason <reason>`"
                 )
-            scope_update_note = "".join(notes)
+            scope_lock_path = str(_scope_lock_path(req_path).resolve())
+            scope_lock_sha256 = str(lock.get("locked_sha256") or _scope_lock_sha256(locked_paths))
+            scope_lock_origin = str(lock.get("origin") or "")
+            scope_lock_status = "locked" if allowed_paths == locked_paths else "narrowed"
         elif allowed_paths:
-            lp, new_lock = _write_scope_lock(req_path, allowed_paths, origin="first-run-tofu")
+            _require_non_prod_state_write(SCOPE_LOCKS_DIR, "scope lock write")
+            lp, new_lock = _write_scope_lock(req_path, allowed_paths, origin="first-run-tofu", history=hist)
             scope_lock_path = str(lp.resolve())
             scope_lock_sha256 = new_lock["locked_sha256"]
             scope_lock_origin = "first-run-tofu"
             scope_lock_status = "locked"
-            scope_update_note = (
+        else:
+            scope_lock_path = str(_scope_lock_path(req_path).resolve())
+            scope_lock_sha256 = str(lock.get("locked_sha256") or _scope_lock_sha256([]))
+            scope_lock_origin = str(lock.get("origin") or "")
+            scope_lock_status = "unlocked"
+
+        notes: list[str] = []
+        if hist or scope_lock_origin == "user-confirmed-update":
+            scope_lock_status = "user_updated"
+            for idx_h, entry_h in enumerate(hist, start=1):
+                notes.append(
+                    f"- 白名单变更审计（user_updated #{idx_h}）：{entry_h.get('previous')} -> {entry_h.get('next')}，"
+                    f"确认理由：{entry_h.get('reason')}\n"
+                )
+            if not hist:
+                notes.append("- 白名单变更审计（user_updated）：已通过 `update-scope` 更新范围锁\n")
+        if scope_lock_origin == "first-run-tofu":
+            notes.append(
                 "- 范围锁来源（scope_lock_origin）：`first-run-tofu`（首次运行自动落锁，请核对当前 `allowed_paths` 与需求约束一致）\n"
             )
+        scope_update_note = "".join(notes)
+    elif allowed_paths:
+        _require_non_prod_state_write(SCOPE_LOCKS_DIR, "scope lock write")
+        lp, new_lock = _write_scope_lock(req_path, allowed_paths, origin="first-run-tofu")
+        scope_lock_path = str(lp.resolve())
+        scope_lock_sha256 = new_lock["locked_sha256"]
+        scope_lock_origin = "first-run-tofu"
+        scope_lock_status = "locked"
+        scope_update_note = (
+            "- 范围锁来源（scope_lock_origin）：`first-run-tofu`（首次运行自动落锁，请核对当前 `allowed_paths` 与需求约束一致）\n"
+        )
 
     verify_mode, real_evidence_pattern = _validate_verify_mode_and_pattern(
         parsed.get("verify_mode") or "",
         parsed.get("real_evidence_pattern") or "",
     )
+    required_real_evidence_patterns: list[str] = []
+    if derived_info is not None:
+        verify_mode = derived_info["effective_verify_mode"]
+        required_real_evidence_patterns = list(derived_info["effective_real_evidence_patterns"])
+        real_evidence_pattern = required_real_evidence_patterns[0] if required_real_evidence_patterns else ""
+    elif real_evidence_pattern:
+        required_real_evidence_patterns = [real_evidence_pattern]
+    if derived_parent_verify_mode == "real":
+        verify_mode = "real"
     user_constraints = (parsed.get("user_constraints") or "").strip()
     agent_assumptions = (parsed.get("agent_assumptions") or "").strip()
 
-    if args.cmd:
-        verify_cmd: str | list[str] = args.cmd.strip()
-    elif parsed.get("verify_argv"):
-        verify_cmd = list(parsed["verify_argv"])
+    required_verify_steps: list[str] = []
+    verify_steps: list[str] = []
+    if is_track3_contract and track3_contract is not None:
+        required_verify_steps = [s.strip() for s in (track3_contract.get("verify_cmds") or []) if s.strip()]
+        if str(track3_contract.get("real_evidence_pattern") or "").strip() and not required_verify_steps:
+            raise SystemExit(
+                "BLOCKED: approval_verify_policy_violation: Track 3 contract declares real_evidence_pattern without approved parent verify commands"
+            )
+        if args.cmd:
+            override_s = args.cmd.strip()
+            expected_cmd_s = (
+                str(parsed.get("verify_cmd") or "").strip()
+                if derived_info is not None
+                else str(track3_contract.get("verify_cmd") or "").strip()
+            )
+            if override_s != expected_cmd_s:
+                raise SystemExit(
+                    "BLOCKED: approval_verify_policy_violation: Track 3 contracts forbid replacing approved verification commands via --cmd"
+                )
+        verify_steps = list(required_verify_steps)
+        if derived_info is not None:
+            child_cmd = (parsed.get("verify_cmd") or "").strip()
+            if child_cmd and child_cmd not in verify_steps:
+                verify_steps.append(child_cmd)
+        if not verify_steps:
+            raise SystemExit(f"BLOCKED: empty verify_cmd in {req_path} is forbidden; provide verify commands in approved Track 3 contract")
+        if derived_info is None and len(required_verify_steps) == 1 and track3_contract.get("verify_argv"):
+            verify_cmd: str | list[str] = list(track3_contract["verify_argv"])
+        else:
+            verify_cmd = " && ".join(verify_steps)
     else:
-        verify_cmd = (parsed.get("verify_cmd") or "").strip()
-    if not verify_cmd:
-        raise SystemExit(f"BLOCKED: empty verify_cmd in {req_path} is forbidden; provide --cmd or set verify_cmd in frontmatter")
+        if args.cmd:
+            verify_cmd = args.cmd.strip()
+        elif parsed.get("verify_argv"):
+            verify_cmd = list(parsed["verify_argv"])
+        else:
+            verify_cmd = (parsed.get("verify_cmd") or "").strip()
+        if not verify_cmd:
+            raise SystemExit(f"BLOCKED: empty verify_cmd in {req_path} is forbidden; provide --cmd or set verify_cmd in frontmatter")
+    if args.accept and is_track3_contract and track3_contract is not None:
+        if args.accept.strip() != str(track3_contract.get("accept") or "").strip():
+            raise SystemExit(
+                "BLOCKED: approval_accept_override_forbidden: cannot override approved Track 3 acceptance criteria via --accept"
+            )
     accept_text = (args.accept if args.accept else parsed.get("accept", "")).strip() or "以需求文档内的验收标准与固定验证命令退出码 0 为准"
     require_real_chain = _detect_real_chain_requirement(verify_mode, accept_text, user_constraints)
 
@@ -1131,6 +1899,10 @@ def cmd_run(args) -> int:
     pre_mr_roles = resolve_pre_mr_role_models(models_cfg, explicit_model=(args.model or "").strip())
 
     setup = ensure_installed()
+    if setup.get("isolated_dev_mode") and setup.get("daemon_available") is False:
+        raise SystemExit(
+            "BLOCKED: isolated_runtime_unavailable: isolated worktree/env run cannot emit events into production agent-autoloop daemon"
+        )
     batch_id = f"al-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
 
     if review_profile == "pre-mr":
@@ -1197,6 +1969,8 @@ def cmd_run(args) -> int:
         "expected_resume": None,
         "verify_cwd": str(cwd),
         "verify_command": verify_cmd,
+        "verify_steps": verify_steps,
+        "required_verify_steps": required_verify_steps,
         "verify_timeout": args.timeout,
         "verify_env_path": os.environ.get("PATH", ""),
         "model_explicit": bool((args.model or "").strip()),
@@ -1208,6 +1982,14 @@ def cmd_run(args) -> int:
         "scope_lock_origin": scope_lock_origin,
         "require_real_chain": require_real_chain,
         "real_evidence_pattern": real_evidence_pattern,
+        "required_real_evidence_patterns": required_real_evidence_patterns,
+        "effective_verification_policy": {
+            "verify_mode": verify_mode,
+            "require_real_chain": require_real_chain,
+            "required_verify_steps": required_verify_steps,
+            "verify_steps": verify_steps,
+            "required_real_evidence_patterns": required_real_evidence_patterns,
+        },
         "hunt_ref": str(HUNT_REF.resolve()),
         "hunt_dir": str(HUNT_REF.parent.resolve()) if HUNT_REF.parent.is_dir() else "",
         "capture_git_diff": True,
@@ -1224,6 +2006,24 @@ def cmd_run(args) -> int:
         "pre_mr_arbiter_pi_cmd": build_agy_cmd(pre_mr_roles["arbiter"]),
         "fallback_pi_cmd": build_agy_cmd(models_cfg["fallback"]),
         "pi_prompt": prompt,
+        "is_track3_contract": is_track3_contract,
+        "is_track3_derived": derived_info is not None,
+        "derived_req_path": str(req_path) if derived_info is not None else "",
+        "derived_req_sha256": sha256_file(req_path) if derived_info is not None else "",
+        "derived_approval_reference": str(parsed.get("approval_reference") or "").strip() if derived_info is not None else "",
+        "derived_verify_cmd": str(parsed.get("verify_cmd") or "").strip() if derived_info is not None else "",
+        "derived_real_evidence_pattern": str(parsed.get("real_evidence_pattern") or "").strip() if derived_info is not None else "",
+        "approval_path": track3_approval["approval_path"] if track3_approval else "",
+        "approval_sha256": track3_approval["approval_sha256"] if track3_approval else "",
+        "approval_contract_digest": track3_contract["contract_digest"] if track3_contract else "",
+        "track3_change_dir": track3_contract["change_dir"] if track3_contract else "",
+        "track3_change_id": track3_contract["change_id"] if track3_contract else "",
+        "track3_verify_cmds": list(track3_contract.get("verify_cmds") or []) if track3_contract else [],
+        "track3_allowed_paths": list(track3_contract.get("allowed_paths") or []) if track3_contract else [],
+        "track3_verify_mode": str(track3_contract.get("verify_mode") or "") if track3_contract else "",
+        "track3_real_evidence_pattern": str(track3_contract.get("real_evidence_pattern") or "") if track3_contract else "",
+        "track3_accept_text": str(track3_contract.get("accept") or "") if track3_contract else "",
+        "track3_user_constraints": str(track3_contract.get("user_constraints") or "") if track3_contract else "",
     }
     (BATCHES_DIR / f"{batch_id}.json").write_text(json.dumps(batch_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -1238,7 +2038,7 @@ def cmd_run(args) -> int:
         print(json.dumps({"batch_id": batch_id, "matched_req": str(req_path), "matched_source": matched_source, "agent_assumptions": agent_assumptions, "mode": "async", "verdict": "DISPATCHED", "setup": setup}, ensure_ascii=False, indent=2))
         return 0
 
-    review_wait_buffer = 2400 if (review_profile == "pre-mr" and pre_mr_mode != "single") else (960 if review_profile == "pre-mr" else 360)
+    review_wait_buffer = 2400 if review_profile == "pre-mr" else 360
     deadline = time.time() + args.timeout + review_wait_buffer
     last = {}
     while time.time() < deadline:
@@ -1251,15 +2051,52 @@ def cmd_run(args) -> int:
         if isinstance(last, dict) and last.get("run_id"):
             stopped_run_id = str(last["run_id"])
             try:
+                _guard_daemon_control("stop")
                 subprocess.run(AL_CMD + ["stop", stopped_run_id], capture_output=True, text=True, timeout=15)
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, subprocess.SubprocessError, SystemExit):
                 pass
         last = {"batch_id": batch_id, "verdict": "TIMEOUT", "stopped_run_id": stopped_run_id, "detail": last}
 
     last["matched_req"] = str(req_path)
     last["matched_source"] = matched_source
     last["agent_assumptions"] = agent_assumptions
-    if last.get("verdict") == "PASS" and matched_source != "openspec_change":
+    if last.get("verdict") == "PASS" and is_track3_contract and track3_contract is not None:
+        drift_reason = ""
+        recheck = _verify_track3_approval(
+            _normalize_track3_contract(
+                cwd,
+                Path(track3_contract["change_dir"]),
+                is_external_workbench=bool(track3_contract.get("is_external_workbench")),
+            )
+        )
+        if not recheck["approved"]:
+            drift_reason = str(recheck["status"])
+        elif derived_info is not None:
+            if not req_path.is_file():
+                drift_reason = "derived_req_missing"
+            elif sha256_file(req_path) != batch_payload["canonical_sha256"]:
+                drift_reason = "derived_req_sha256_mismatch"
+            else:
+                try:
+                    live_parsed = parse_req_markdown(req_path)
+                    live_derived = _resolve_derived_track3_binding(cwd, req_path, live_parsed)
+                except SystemExit as exc:
+                    drift_reason = str(exc)
+                else:
+                    if live_derived is None:
+                        drift_reason = "derived_binding_lost"
+                    elif live_derived.get("policy_errors"):
+                        drift_reason = "; ".join(live_derived["policy_errors"])
+                    elif not live_derived["approval"]["approved"]:
+                        drift_reason = str(live_derived["approval"]["status"])
+        if drift_reason:
+            last["verdict"] = "FAIL"
+            last["failure_kind"] = "approval_drift"
+            last["auto_repair_allowed"] = False
+            last["veto_errors"] = list(last.get("veto_errors") or []) + [
+                f"Track 3 签收前复核失败（approval_drift）：{drift_reason}"
+            ]
+    if last.get("verdict") == "PASS" and matched_source not in ("openspec_change", "external_workbench_spec"):
         mark_req_passed(req_path)
     print(json.dumps(last, ensure_ascii=False, indent=2))
     return 0 if last.get("verdict") == "PASS" else 1
@@ -1284,11 +2121,22 @@ def main() -> int:
     p_init.add_argument("--allowed-path", action="append", default=[], help="Optional repeatable repository-relative path glob allowlist entry")
     p_init.add_argument("--verify-mode", choices=["", "auto", "real", "unit"], default="", help="Optional verification mode: auto (default), real, or unit (explicit opt-out)")
     p_init.add_argument("--real-evidence-pattern", default="", help="Optional regex required in verify output when real-chain verification is active")
+    p_init.add_argument("--contract-kind", choices=["", "track3_derived"], default="", help="Optional contract binding kind for Track-3-derived requirements")
+    p_init.add_argument("--parent-change-id", default="", help="Parent Track 3 change-id when --contract-kind track3_derived is set")
+    p_init.add_argument("--approval-reference", default="", help="Optional approval reference inherited from parent Track 3 approval")
 
     p_upd = sub.add_parser("update-scope", help="Explicitly update locked allowed_paths after user confirmation")
     p_upd.add_argument("--req", required=True, help="Requirement markdown path")
     p_upd.add_argument("--allowed-path", action="append", default=[], help="New repeatable allowlist glob (omit to clear after user confirmation)")
     p_upd.add_argument("--confirm-reason", required=True, help="Non-empty user-confirmed reason for scope update")
+    p_upd.add_argument("--cwd", default=os.getcwd(), help="Target project directory (used to locate Track 3 approval records)")
+
+    p_app = sub.add_parser("approve-change", help="Record external approval bound to canonical semantic Track 3 contract_digest")
+    p_app.add_argument("--cwd", default=os.getcwd(), help="Target project directory")
+    p_app.add_argument("--change-id", required=True, help="OpenSpec or external-workbench change-id")
+    p_app.add_argument("--change-dir", default="", help="Optional explicit Track 3 change directory")
+    p_app.add_argument("--reference", required=True, help="Explicit user approval reference")
+    p_app.add_argument("--source", default="user-cli", help="Provenance label (raw 'host-confirmed' cannot self-certify)")
 
     p_match = sub.add_parser("match", help="Auto-match pending docs/req/*.md or active OpenSpec change for --cwd")
     p_match.add_argument("--cwd", default=os.getcwd(), help="Target project directory")
@@ -1333,6 +2181,8 @@ def main() -> int:
         return cmd_init_req(args)
     if args.sub == "update-scope":
         return cmd_update_scope(args)
+    if args.sub == "approve-change":
+        return cmd_approve_change(args)
     if args.sub == "match":
         print(
             json.dumps(
@@ -1352,6 +2202,7 @@ def main() -> int:
         print(json.dumps(collect_result(args.batch_id), ensure_ascii=False, indent=2))
         return 0
     if args.sub == "stop":
+        _guard_daemon_control("stop")
         return subprocess.run(AL_CMD + ["stop", str(args.run_id)], text=True).returncode
     return 1
 

@@ -780,6 +780,304 @@ def _load_commit_checker(batch: dict):
     return mod
 
 
+def _strip_non_semantic_contract_text(text: str) -> str:
+    """Normalize only task progress checkboxes and explicit audit-header timestamps.
+
+    Preserves all semantic business dates, deadlines, effective dates, and requirement prose.
+    """
+    normalized = (text or "").replace("\r\n", "\n")
+    normalized = re.sub(r"(?m)^([ \t]*[-*][ \t]+)\[[xX \t]\]", r"\1[ ]", normalized)
+    if normalized.startswith("---\n"):
+        end = normalized.find("\n---\n", 4)
+        body_offset = 5
+        if end == -1 and normalized.endswith("\n---"):
+            end = len(normalized) - 4
+            body_offset = 4
+        if end != -1:
+            fm_lines = [
+                ln for ln in normalized[4:end].splitlines()
+                if not re.match(r"^(?:approved_at|updated_at)[ \t]*:", ln.strip(), re.IGNORECASE)
+            ]
+            normalized = "---\n" + "\n".join(fm_lines) + "\n---\n" + normalized[end + body_offset:]
+    return normalized
+
+
+def _extract_track3_verify_cmds_from_dir(change_dir: Path) -> list[str]:
+    prop = change_dir / "proposal.md"
+    if prop.is_file():
+        txt = prop.read_text(encoding="utf-8").replace("\r\n", "\n")
+        if txt.startswith("---\n"):
+            end = txt.find("\n---\n", 4)
+            if end != -1:
+                for line in txt[4:end].splitlines():
+                    if line.strip().startswith("verify_cmd:"):
+                        val = line.split(":", 1)[1].strip()
+                        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+                            try:
+                                val = json.loads(val)
+                            except json.JSONDecodeError:
+                                val = val[1:-1]
+                        elif len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+                            val = val[1:-1].replace("''", "'")
+                        if val:
+                            return [val]
+    cmd_re = re.compile(
+        r"^(?:PYTHONDONTWRITEBYTECODE=1[ \t]+)?"
+        r"(?:python3?[ \t]+(?:-m[ \t]+(?:unittest|pytest)\b|scripts/(?:validate_[A-Za-z0-9_]+|check_[A-Za-z0-9_]+)\.py\b)"
+        r"|pytest\b|npm[ \t]+test\b|pnpm[ \t]+(?:test|typecheck|build)\b|cargo[ \t]+test\b|go[ \t]+test\b"
+        r"|(?:/[^\s]+/)?mvn\b[A-Za-z0-9_./: \t=-]*\btest\b)"
+        r"[A-Za-z0-9_./: \t=-]*$"
+    )
+    found: list[str] = []
+    for doc_name in ("tasks.md", "design.md"):
+        doc_path = change_dir / doc_name
+        if not doc_path.is_file():
+            continue
+        raw_text = doc_path.read_text(encoding="utf-8")
+        candidates = [m.group(1).strip() for m in re.finditer(r"`([^`\n]+)`", raw_text)]
+        for block in re.finditer(r"```(?:bash|sh)\n([\s\S]*?)```", raw_text):
+            candidates.extend(line.strip() for line in block.group(1).splitlines() if line.strip())
+        for cand in candidates:
+            for seg in (part.strip() for part in cand.split("&&")):
+                if not seg or "<" in seg or ">" in seg or "..." in seg:
+                    continue
+                if seg.startswith("openspec validate"):
+                    continue
+                if cmd_re.match(seg) and seg not in found:
+                    found.append(seg)
+        if found:
+            break
+    return found
+
+
+def _compute_track3_contract_digest(
+    change_dir: Path,
+    *,
+    allowed_paths: list[str],
+    verify_mode: str,
+    real_evidence_pattern: str,
+    verify_cmds: list[str],
+    accept_text: str,
+    user_constraints: str,
+) -> str:
+    delta_specs: dict[str, str] = {}
+    specs_root = change_dir / "specs"
+    if specs_root.is_dir():
+        for sp in sorted(specs_root.glob("*/spec.md")):
+            if sp.is_file():
+                rel = sp.relative_to(change_dir).as_posix()
+                delta_specs[rel] = _strip_non_semantic_contract_text(sp.read_text(encoding="utf-8"))
+    prop_p = change_dir / "proposal.md"
+    design_p = change_dir / "design.md"
+    payload = {
+        "proposal_md": _strip_non_semantic_contract_text(prop_p.read_text(encoding="utf-8")) if prop_p.is_file() else "",
+        "design_md": _strip_non_semantic_contract_text(design_p.read_text(encoding="utf-8")) if design_p.is_file() else "",
+        "delta_specs": delta_specs,
+        "verify_cmds": list(verify_cmds),
+        "allowed_paths": list(allowed_paths),
+        "verify_mode": (verify_mode or "").strip().lower(),
+        "real_evidence_pattern": (real_evidence_pattern or "").strip(),
+        "accept_text": _strip_non_semantic_contract_text(accept_text).strip(),
+        "user_constraints": _strip_non_semantic_contract_text(user_constraints).strip(),
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _parse_derived_req_frontmatter(req_path: Path) -> dict[str, str]:
+    """Minimal pure-Python YAML frontmatter scalar parser for derived Track 3 req re-verification."""
+    txt = req_path.read_text(encoding="utf-8", errors="replace")
+    if not txt.startswith("---\n"):
+        return {}
+    end = txt.find("\n---\n", 4)
+    if end == -1 and txt.endswith("\n---"):
+        end = len(txt) - 4
+    if end == -1:
+        return {}
+    out: dict[str, str] = {}
+    for line in txt[4:end].splitlines():
+        m = re.match(
+            r"^(contract_kind|parent_change_id|approval_reference|contract_digest|verify_cmd|verify_mode|real_evidence_pattern|allowed_paths)\s*:\s*(.*)$",
+            line.strip(),
+        )
+        if not m:
+            continue
+        k, v = m.group(1), m.group(2).strip()
+        if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+            try:
+                v = str(json.loads(v))
+            except json.JSONDecodeError:
+                v = v[1:-1]
+        elif len(v) >= 2 and v[0] == "'" and v[-1] == "'":
+            v = v[1:-1].replace("''", "'")
+        out[k] = v
+    return out
+
+
+def _resolve_track3_parent_steps(batch: dict) -> list[str] | None:
+    """Single-source validator/resolver for Track 3 required_verify_steps.
+
+    Returns None when the field is missing, null, non-list, or contains any blank/non-string item.
+    """
+    if "required_verify_steps" not in batch:
+        return None
+    raw_steps = batch.get("required_verify_steps")
+    if not isinstance(raw_steps, list):
+        return None
+    out: list[str] = []
+    for item in raw_steps:
+        if not isinstance(item, str) or not item.strip():
+            return None
+        out.append(item.strip())
+    return out
+
+
+def _verify_track3_approval_checkpoint(batch: dict, stage: str) -> list[str]:
+    """Fail-closed Track 3 approval check executed at pre-verification and pre-signoff."""
+    if not batch.get("is_track3_contract"):
+        return []
+    approval_path_str = str(batch.get("approval_path") or "").strip()
+    expected_digest = str(batch.get("approval_contract_digest") or "").strip()
+    expected_approval_sha = str(batch.get("approval_sha256") or "").strip()
+    change_dir_str = str(batch.get("track3_change_dir") or "").strip()
+    if not approval_path_str or not expected_digest or not change_dir_str:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：缺少必填审批摘要或契约目录"]
+    ap = Path(approval_path_str)
+    if not ap.is_file():
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：审批记录不存在（{ap}）"]
+    try:
+        actual_sha = sha(ap)
+        if expected_approval_sha and actual_sha != expected_approval_sha:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：审批记录文件 SHA-256 已变化"]
+        rec = json.loads(ap.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：审批记录读取失败（{exc}）"]
+    if not isinstance(rec, dict):
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：审批记录格式非法"]
+    if rec.get("invalidated_reason"):
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：审批已失效（{rec.get('invalidated_reason')}）"]
+    if str(rec.get("contract_digest") or "") != expected_digest:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：审批记录摘要与批次不匹配"]
+    change_dir = Path(change_dir_str)
+    if not change_dir.is_dir():
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：契约目录不存在（{change_dir}）"]
+    is_ext_wb = change_dir.parent.name == "specs"
+    extra_cmds = _extract_track3_verify_cmds_from_dir(change_dir)
+    if is_ext_wb:
+        live_verify_cmds = list(extra_cmds)
+    else:
+        base_val = f"openspec validate {change_dir.name} --strict"
+        live_verify_cmds = [base_val, *extra_cmds] if extra_cmds else [base_val]
+    expected_cmds = list(batch.get("track3_verify_cmds") or [])
+    if "track3_verify_cmds" in batch and isinstance(batch.get("track3_verify_cmds"), list) and live_verify_cmds != expected_cmds:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：tasks/design 验证命令已变更"]
+    elif expected_cmds and live_verify_cmds != expected_cmds:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：tasks/design 验证命令已变更"]
+    # Verify actual execution plan binds to approved Track 3 policy (P1-01/P1-02/P1-R7-01)
+    if str(batch.get("track3_verify_mode") or "").strip().lower() == "real" and not batch.get("require_real_chain"):
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：父契约要求 verify_mode=real 但 require_real_chain 未开启"]
+    req_steps = _resolve_track3_parent_steps(batch)
+    if req_steps is None or req_steps != live_verify_cmds:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：缺少合法 required_verify_steps 或与已批准验证命令不一致"]
+    exec_steps = batch.get("verify_steps")
+    is_derived = bool(batch.get("is_track3_derived"))
+    if (
+        not isinstance(exec_steps, list)
+        or not exec_steps
+        or any(not isinstance(s, str) or not s.strip() for s in exec_steps)
+    ):
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：Track 3 契约必须提供合法非空的 verify_steps，禁止回退至 verify_command"]
+    if exec_steps[: len(live_verify_cmds)] != live_verify_cmds:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：实际执行 verify_steps 缺少或篡改了已批准验证顺序"]
+    if not is_derived and exec_steps != live_verify_cmds:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：非派生 Track 3 契约禁止追加未批准的 verify_steps"]
+    parent_pat_chk = str(
+        batch.get("track3_real_evidence_pattern")
+        if batch.get("track3_real_evidence_pattern") is not None
+        else (batch.get("real_evidence_pattern") or "")
+    ).strip()
+    req_pats = [str(p).strip() for p in (batch.get("required_real_evidence_patterns") or []) if str(p).strip()]
+    if parent_pat_chk:
+        if not live_verify_cmds:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：父契约声明 real_evidence_pattern 但缺少已批准父验证命令"]
+        child_pat = str(batch.get("real_evidence_pattern") or "").strip()
+        if "required_real_evidence_patterns" in batch:
+            if parent_pat_chk not in req_pats:
+                return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：required_real_evidence_patterns 缺少父契约 real_evidence_pattern"]
+        elif child_pat != parent_pat_chk:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：有效验证策略缺少父契约 real_evidence_pattern"]
+    eff_pol = batch.get("effective_verification_policy")
+    if not isinstance(eff_pol, dict):
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：缺少合法 effective_verification_policy"]
+    eff_pats = [str(p).strip() for p in (eff_pol.get("required_real_evidence_patterns") or []) if str(p).strip()]
+    if parent_pat_chk and parent_pat_chk not in eff_pats:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：effective_verification_policy 缺少父契约 real_evidence_pattern"]
+    if not isinstance(eff_pol.get("required_verify_steps"), list) or eff_pol.get("required_verify_steps") != live_verify_cmds:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：effective_verification_policy.required_verify_steps 与已批准验证命令不一致"]
+    if not isinstance(eff_pol.get("verify_steps"), list) or eff_pol.get("verify_steps") != exec_steps:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：effective_verification_policy.verify_steps 与实际执行步骤不一致"]
+    if str(batch.get("track3_verify_mode") or "").strip().lower() == "real":
+        if str(eff_pol.get("verify_mode") or "").strip().lower() != "real" or not eff_pol.get("require_real_chain"):
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：effective_verification_policy 削弱了父契约 verify_mode=real"]
+    if is_derived:
+        d_req_str = str(batch.get("derived_req_path") or batch.get("req_path") or "").strip()
+        if not d_req_str or not Path(d_req_str).is_file():
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求文件不存在（{d_req_str}）"]
+        d_req_p = Path(d_req_str)
+        expected_d_sha = str(batch.get("derived_req_sha256") or batch.get("canonical_sha256") or "").strip()
+        if not expected_d_sha or sha(d_req_p) != expected_d_sha:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求文件 SHA-256 已变化"]
+        d_fm = _parse_derived_req_frontmatter(d_req_p)
+        if d_fm.get("contract_kind") != "track3_derived":
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求 contract_kind 非 track3_derived"]
+        expected_pid = str(batch.get("track3_change_id") or change_dir.name)
+        if d_fm.get("parent_change_id") != expected_pid:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求 parent_change_id 不匹配"]
+        if d_fm.get("contract_digest") != expected_digest:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求 contract_digest 与父契约不匹配"]
+        live_ref = d_fm.get("approval_reference", "").strip()
+        rec_ref = str(rec.get("approval_reference") or "").strip()
+        batch_ref = str(batch.get("derived_approval_reference") or "").strip()
+        if not live_ref:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求缺少 approval_reference"]
+        if rec_ref and live_ref != rec_ref:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求 approval_reference 与审批记录不匹配"]
+        if batch_ref and live_ref != batch_ref:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求 approval_reference 已在派发后变化"]
+        live_child_cmd = d_fm.get("verify_cmd", "").strip()
+        if "derived_verify_cmd" in batch and live_child_cmd != str(batch.get("derived_verify_cmd") or "").strip():
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：派生需求 verify_cmd 已在派发后变化"]
+        expected_exec_steps = list(live_verify_cmds)
+        if live_child_cmd and live_child_cmd not in expected_exec_steps:
+            expected_exec_steps.append(live_child_cmd)
+        if not isinstance(exec_steps, list) or exec_steps != expected_exec_steps:
+            return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：实际执行 verify_steps 与父+派生有效验证策略不一致"]
+        live_child_pat = d_fm.get("real_evidence_pattern", "").strip()
+        if live_child_pat:
+            if live_child_pat not in req_pats:
+                return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：required_real_evidence_patterns 缺少派生需求 real_evidence_pattern"]
+            if isinstance(eff_pol, dict):
+                eff_pats = [str(p).strip() for p in (eff_pol.get("required_real_evidence_patterns") or []) if str(p).strip()]
+                if live_child_pat not in eff_pats:
+                    return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：effective_verification_policy 缺少派生需求 real_evidence_pattern"]
+    live_digest = _compute_track3_contract_digest(
+        change_dir,
+        allowed_paths=list(batch.get("track3_allowed_paths") if batch.get("track3_allowed_paths") is not None else (batch.get("allowed_paths") or [])),
+        verify_mode=str(batch.get("track3_verify_mode") or ""),
+        real_evidence_pattern=str(
+            batch.get("track3_real_evidence_pattern")
+            if batch.get("track3_real_evidence_pattern") is not None
+            else (batch.get("real_evidence_pattern") or "")
+        ),
+        verify_cmds=live_verify_cmds,
+        accept_text=str(batch.get("track3_accept_text") or batch.get("accept_text") or ""),
+        user_constraints=str(batch.get("track3_user_constraints") or batch.get("user_constraints") or ""),
+    )
+    if live_digest != expected_digest:
+        return [f"Track 3 审批校验未通过（approval_drift @ {stage}）：契约文件语义内容已漂移，需重新批准"]
+    return []
+
+
 def evaluate_deterministic_vetoes(batch: dict, snap_meta: dict | None, raw: Path) -> list[str]:
     errors: list[str] = []
     profile = (batch.get("review_profile") or "fast").strip() or "fast"
@@ -816,12 +1114,77 @@ def evaluate_deterministic_vetoes(batch: dict, snap_meta: dict | None, raw: Path
                 errors.append(f"真实链路验收未通过（mock_only_verification）：验证命令显式指定仅跑 Mock（{v_cmd_str[:120]}）")
             elif MOCK_ONLY_OUT_RE.search(combined_verify):
                 errors.append("真实链路验收未通过（mock_only_verification）：验证输出包含仅 Mock/跳过真实数据源标记")
-            real_pat = (batch.get("real_evidence_pattern") or "").strip()
-            if real_pat:
-                try:
-                    if not re.search(real_pat, combined_verify):
+            req_pats_eval = [
+                str(p).strip()
+                for p in (batch.get("required_real_evidence_patterns") or [])
+                if str(p).strip()
+            ]
+            fallback_pat = (batch.get("real_evidence_pattern") or "").strip()
+            if fallback_pat and fallback_pat not in req_pats_eval:
+                req_pats_eval.append(fallback_pat)
+            parent_pat = str(batch.get("track3_real_evidence_pattern") or "").strip()
+            req_steps_ev = _resolve_track3_parent_steps(batch)
+            exec_steps_ev = [str(s).strip() for s in (batch.get("verify_steps") or []) if str(s).strip()]
+            parent_verify_out: str | None = combined_verify
+            if batch.get("is_track3_contract") and parent_pat:
+                if req_steps_ev is None or not req_steps_ev:
+                    parent_verify_out = None
+                    errors.append(
+                        "真实链路验收未通过（mock_only_verification）：Track 3 载荷缺少合法 required_verify_steps，无法归属父契约 real_evidence_pattern"
+                    )
+                else:
+                    n_parent = len(req_steps_ev)
+                    steps_meta_p = raw / "verify.steps.json"
+                    parent_parts: list[str] = []
+                    loaded_parent_step_files = False
+                    if steps_meta_p.is_file():
+                        try:
+                            steps_meta = json.loads(steps_meta_p.read_text(encoding="utf-8"))
+                        except (OSError, json.JSONDecodeError):
+                            steps_meta = None
+                        if isinstance(steps_meta, list):
+                            for rec in steps_meta:
+                                if not isinstance(rec, dict):
+                                    continue
+                                idx_val = rec.get("index")
+                                if not isinstance(idx_val, int) or idx_val > n_parent or not rec.get("is_parent_step", True):
+                                    continue
+                                for key in ("stdout_file", "stderr_file"):
+                                    fn = str(rec.get(key) or "").strip()
+                                    if fn and (raw / fn).is_file():
+                                        loaded_parent_step_files = True
+                                        try:
+                                            parent_parts.append((raw / fn).read_text(encoding="utf-8", errors="replace"))
+                                        except OSError:
+                                            pass
+                    if not loaded_parent_step_files:
+                        for i_p in range(1, n_parent + 1):
+                            for suffix in ("stdout", "stderr"):
+                                sfp = raw / f"verify.step-{i_p}.{suffix}"
+                                if sfp.is_file():
+                                    loaded_parent_step_files = True
+                                    try:
+                                        parent_parts.append(sfp.read_text(encoding="utf-8", errors="replace"))
+                                    except OSError:
+                                        pass
+                    if loaded_parent_step_files:
+                        parent_verify_out = "\n".join(parent_parts)
+                    elif len(exec_steps_ev) > n_parent:
+                        parent_verify_out = None
                         errors.append(
-                            f"真实链路验收未通过（mock_only_verification）：验证输出未命中 real_evidence_pattern ({real_pat!r})"
+                            "真实链路验收未通过（mock_only_verification）：缺少父验证步骤独立输出证据，无法归属父契约 real_evidence_pattern"
+                        )
+            for real_pat in req_pats_eval:
+                target_out = combined_verify
+                if parent_pat and real_pat == parent_pat:
+                    if parent_verify_out is None:
+                        continue
+                    target_out = parent_verify_out
+                try:
+                    if not re.search(real_pat, target_out):
+                        scope_note = "（仅检查已批准父验证步骤输出）" if (parent_pat and real_pat == parent_pat and target_out is not combined_verify) else ""
+                        errors.append(
+                            f"真实链路验收未通过（mock_only_verification）：验证输出未命中 real_evidence_pattern ({real_pat!r}){scope_note}"
                         )
                 except re.error as exc:
                     errors.append(f"真实链路验收未通过（mock_only_verification）：无效 real_evidence_pattern ({exc})")
@@ -991,6 +1354,8 @@ def _write_report_and_receipt(
     risk_escalated_paths: list[str] | None = None,
     real_chain_evidence_verified: bool | None = None,
     pre_mr_execution: dict | None = None,
+    unresolved_high_severity_count: int = 0,
+    auto_repair_allowed: bool | None = None,
 ) -> None:
     ev_result = "pass" if passed else "fail"
     first_line = _extract_verdict_line(text)
@@ -1038,6 +1403,11 @@ def _write_report_and_receipt(
         "real_chain_evidence_verified": real_chain_evidence_verified,
         "veto_errors": veto_errors or [],
         "pre_mr_execution": pre_mr_execution,
+        "unresolved_high_severity_count": int(unresolved_high_severity_count or 0),
+        "auto_repair_allowed": bool(
+            (not passed)
+            and failure_kind not in ("needs_human_verify", "approval_drift")
+        ) if auto_repair_allowed is None else bool(auto_repair_allowed),
         "first_line": first_line,
         "report_path": str(ev / "report.md"),
         "report_sha256": sha(ev / "report.md"),
@@ -1118,27 +1488,109 @@ def launch(batch, a, run, attempt, resume, ev):
     verify_error_excerpt: str = ""
     fallback_cmd: list[str] | None = None
     effective_pi_cmd: list[str] = []
+    unresolved_high_severity_count = 0
+    auto_repair_allowed: bool | None = None
     work_cwd = batch.get("verify_cwd") or a.cwd
     if batch["mode"] == "stub":
         cmd = batch["cli_cmd"] + [batch["stub_mode"], resume or "NULL_RESUME"]
         fp_before_pi = "stub"
     else:
+        pre_verify_approval_errs = _verify_track3_approval_checkpoint(batch, "pre_verification")
+        if pre_verify_approval_errs:
+            failure_kind = "approval_drift"
+            failure_signature = _compute_failure_signature(failure_kind, 1, "\n".join(pre_verify_approval_errs))
+            fail_text = "\n".join([
+                "AUTOLOOP_VERDICT: FAIL",
+                "",
+                "Track 3 审批校验未通过（未执行验证命令与审查 CLI）：",
+                *[f"- {e}" for e in pre_verify_approval_errs],
+            ])
+            _write_report_and_receipt(
+                batch=batch,
+                ev=ev,
+                raw=raw,
+                run=run,
+                attempt=attempt,
+                session=None,
+                v_code=1,
+                readonly_ok=True,
+                passed=False,
+                text=fail_text,
+                cli_launched=False,
+                veto_errors=pre_verify_approval_errs,
+                failure_kind=failure_kind,
+                failure_signature=failure_signature,
+                auto_repair_allowed=False,
+            )
+            meta(session=a.session, started=True, finished=True)
+            print("报告已交付：治理结论见 report.md（AUTOLOOP_VERDICT: FAIL）", flush=True)
+            return 0
+        v_steps_raw = batch.get("verify_steps")
+        v_steps = [str(s).strip() for s in v_steps_raw if str(s).strip()] if isinstance(v_steps_raw, list) else []
         v_cmd = batch.get("verify_command")
-        if not v_cmd or (isinstance(v_cmd, str) and not v_cmd.strip()):
+        if batch.get("is_track3_contract") and not v_steps:
+            with open(ev / "report-abort.md", "a") as f:
+                f.write("# 执行中止报告\n\n- reason: Track 3 contract requires non-empty verify_steps (verify_command fallback forbidden)\n- 治理结论: BLOCKED（禁止回退执行未批准命令）\n\n")
+            meta(session=a.session, started=True, finished=True)
+            print("执行中止：Track 3 缺少非空 verify_steps，禁止回退执行 verify_command", flush=True)
+            return 0
+        if not v_steps and (not v_cmd or (isinstance(v_cmd, str) and not v_cmd.strip())):
             with open(ev / "report-abort.md", "a") as f:
                 f.write("# 执行中止报告\n\n- reason: empty verify_command is forbidden\n- 治理结论: BLOCKED（禁止空命令验收）\n\n")
             meta(session=a.session, started=True, finished=True)
             print("执行中止：验证命令为空，禁止无命令验收", flush=True)
             return 0
         with open(raw / "verify.stdout", "w") as v_out, open(raw / "verify.stderr", "w") as v_err:
-            v_code, timed_out = _run_verify_command(
-                v_cmd,
-                work_cwd,
-                int(batch.get("verify_timeout", 600)),
-                batch.get("verify_env_path", ""),
-                v_out,
-                v_err,
-            )
+            if v_steps:
+                total_timeout = int(batch.get("verify_timeout", 600))
+                deadline_ts = time.monotonic() + total_timeout
+                step_records: list[dict] = []
+                v_code = 0
+                timed_out = False
+                req_steps_for_run = _resolve_track3_parent_steps(batch) or []
+                with open(raw / "verify.steps.log", "w", encoding="utf-8") as step_log:
+                    for s_idx, step_cmd in enumerate(v_steps, start=1):
+                        remaining = max(1, int(deadline_ts - time.monotonic()))
+                        step_log.write(f"=== verify_step {s_idx}/{len(v_steps)}: {step_cmd} ===\n")
+                        step_log.flush()
+                        step_out_p = raw / f"verify.step-{s_idx}.stdout"
+                        step_err_p = raw / f"verify.step-{s_idx}.stderr"
+                        with open(step_out_p, "w", encoding="utf-8") as s_out, open(step_err_p, "w", encoding="utf-8") as s_err:
+                            s_code, s_to = _run_verify_command(
+                                step_cmd,
+                                work_cwd,
+                                remaining,
+                                batch.get("verify_env_path", ""),
+                                s_out,
+                                s_err,
+                            )
+                        v_out.write(step_out_p.read_text(encoding="utf-8", errors="replace"))
+                        v_out.flush()
+                        v_err.write(step_err_p.read_text(encoding="utf-8", errors="replace"))
+                        v_err.flush()
+                        step_records.append({
+                            "index": s_idx,
+                            "command": step_cmd,
+                            "exit_code": s_code,
+                            "timed_out": s_to,
+                            "stdout_file": step_out_p.name,
+                            "stderr_file": step_err_p.name,
+                            "is_parent_step": (s_idx <= len(req_steps_for_run)) if req_steps_for_run else True,
+                        })
+                        v_code = s_code
+                        timed_out = s_to
+                        if s_code != 0:
+                            break
+                (raw / "verify.steps.json").write_text(json.dumps(step_records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            else:
+                v_code, timed_out = _run_verify_command(
+                    v_cmd,
+                    work_cwd,
+                    int(batch.get("verify_timeout", 600)),
+                    batch.get("verify_env_path", ""),
+                    v_out,
+                    v_err,
+                )
         (raw / "verify.exit").write_text(f"{v_code}\n", encoding="utf-8")
         v_stdout_txt = (raw / "verify.stdout").read_text(encoding="utf-8", errors="replace")
         v_stderr_txt = (raw / "verify.stderr").read_text(encoding="utf-8", errors="replace")
@@ -1414,10 +1866,10 @@ def launch(batch, a, run, attempt, resume, ev):
     if batch["mode"] != "stub" and review_profile == "pre-mr":
         req_pre_mr_mode = str(batch.get("pre_mr_mode") or "").strip().lower()
         pre_mr_engine = _load_pre_mr_engine(batch)
-        if pre_mr_engine is None and req_pre_mr_mode in ("auto", "dual"):
+        if pre_mr_engine is None and req_pre_mr_mode in ("auto", "dual", "single", ""):
             missing_err = (
-                f"Pre-MR 双路审查引擎缺失（pre_mr_mode={req_pre_mr_mode}，未找到 pre_mr_review.py），"
-                "按 Fail-Closed 策略中止，禁止静默降级为单路审查"
+                f"Pre-MR 审查引擎缺失（pre_mr_mode={req_pre_mr_mode or 'legacy_single'}，未找到 pre_mr_review.py），"
+                "按 Fail-Closed 策略中止，禁止绕过高风险分档校验或静默降级为单路审查"
             )
             fail_sig = _compute_failure_signature("setup_or_env_error", 127, missing_err)
             fail_text = "\n".join(
@@ -1447,7 +1899,7 @@ def launch(batch, a, run, attempt, resume, ev):
                 failure_signature=fail_sig,
                 risk_escalated_paths=risk_escalated_paths,
                 pre_mr_execution={
-                    "requested_mode": req_pre_mr_mode,
+                    "requested_mode": req_pre_mr_mode or "legacy_single",
                     "effective_mode": "engine_missing_fail_closed",
                     "reason": "pre_mr_review.py_not_found",
                 },
@@ -1457,8 +1909,16 @@ def launch(batch, a, run, attempt, resume, ev):
             return 0
         if pre_mr_engine is not None:
             manifest_files = pre_mr_engine.parse_changed_files_manifest(raw / "git.changed_files.txt")
+            diff_parts_tier: list[str] = []
+            for p_name in ("git.branch_diff.patch", "git.working_diff.patch"):
+                pf = raw / p_name
+                if pf.is_file():
+                    try:
+                        diff_parts_tier.append(pf.read_text(encoding="utf-8", errors="replace"))
+                    except OSError:
+                        pass
             use_dual_pre_mr, dual_reason = pre_mr_engine.should_use_dual_pre_mr(
-                req_pre_mr_mode, manifest_files
+                req_pre_mr_mode, manifest_files, diff_text="\n".join(diff_parts_tier)
             )
             pre_mr_execution = {
                 "requested_mode": req_pre_mr_mode or "legacy_single",
@@ -1618,6 +2078,9 @@ def launch(batch, a, run, attempt, resume, ev):
         if pre_mr_execution is not None:
             pre_mr_execution["coverage_summary"] = dual_res.get("coverage_summary")
             pre_mr_execution["role_models"] = role_models
+        unresolved_high_severity_count = int(dual_res.get("unresolved_high_severity_count") or 0)
+        if unresolved_high_severity_count > 0:
+            auto_repair_allowed = False
         if code != 0:
             if started and not batch.get("allow_rerun", False):
                 with open(ev / "report-abort.md", "a", encoding="utf-8") as f:
@@ -1704,13 +2167,26 @@ def launch(batch, a, run, attempt, resume, ev):
             veto_errors.append(
                 "真实链路验收未通过（mock_only_verification）：独立审查报告未给出有效 `REAL_CHAIN_EVIDENCE: VERIFIED` 实测证据行，已强制改判 FAIL"
             )
+    if batch["mode"] != "stub":
+        post_approval_errs = _verify_track3_approval_checkpoint(batch, "pre_signoff")
+        if post_approval_errs:
+            veto_errors.extend(post_approval_errs)
     passed = (
         (v_code == 0)
         and not veto_errors
+        and unresolved_high_severity_count == 0
         and _is_pass_verdict_line(first_line)
     )
     if not passed:
-        if any("mock_only_verification" in e for e in veto_errors):
+        if any("approval_drift" in e for e in veto_errors):
+            failure_kind = "approval_drift"
+            auto_repair_allowed = False
+            failure_signature = _compute_failure_signature(failure_kind, v_code, "\n".join(veto_errors))
+        elif unresolved_high_severity_count > 0:
+            failure_kind = "needs_human_verify"
+            auto_repair_allowed = False
+            failure_signature = _compute_failure_signature(failure_kind, v_code, text)
+        elif any("mock_only_verification" in e for e in veto_errors):
             failure_kind = "mock_only_verification"
             failure_signature = _compute_failure_signature(failure_kind, v_code, "\n".join(veto_errors) + "\n" + text)
         else:
@@ -1735,6 +2211,8 @@ def launch(batch, a, run, attempt, resume, ev):
         risk_escalated_paths=risk_escalated_paths,
         real_chain_evidence_verified=real_chain_verified,
         pre_mr_execution=pre_mr_execution,
+        unresolved_high_severity_count=unresolved_high_severity_count,
+        auto_repair_allowed=auto_repair_allowed,
     )
     meta(session=session, started=True, finished=True)
     print("报告已交付：治理结论见 report.md（" + first_line + "）", flush=True)

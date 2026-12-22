@@ -360,7 +360,10 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                 emit_mock.assert_not_called()
 
             # init-req --allowed-path validates before writing and persists single-line JSON array
-            with mock.patch.object(ctl, "INDEX_FILE", tmp_p / "idx.json"):
+            with (
+                mock.patch.object(ctl, "INDEX_FILE", tmp_p / "idx.json"),
+                mock.patch.object(ctl, "SCOPE_LOCKS_DIR", tmp_p / "scope-locks"),
+            ):
                 with self.assertRaises(SystemExit) as ctx_bad:
                     ctl.cmd_init_req(
                         argparse.Namespace(
@@ -398,7 +401,7 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                 good_txt = (repo / "docs/req/2026-12-08-good-init.md").read_text(encoding="utf-8")
                 self.assertIn('allowed_paths: ["src/order/**", "tests/**/test_order*.py"]', good_txt)
 
-            # OpenSpec change source ignores allowed_paths
+            # OpenSpec change source now enforces allowed_paths validation (MODIFIED spec in Batch 1)
             ch_dir = repo / "openspec/changes/demo-change"
             ch_dir.mkdir(parents=True)
             (ch_dir / "proposal.md").write_text(
@@ -410,12 +413,13 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
             with (
                 mock.patch.object(ctl, "INDEX_FILE", tmp_p / "idx-os.json"),
                 mock.patch.object(ctl, "BATCHES_DIR", batches_dir),
+                mock.patch.object(ctl, "APPROVALS_DIR", tmp_p / "approvals-os"),
                 mock.patch.object(ctl, "ensure_installed", return_value={"ok": True}),
                 mock.patch.object(ctl.subprocess, "run", return_value=fake_emit),
                 mock.patch.object(ctl, "default_req_dir", return_value=tmp_p / "empty-req-dir"),
             ):
-                with redirect_stdout(io.StringIO()):
-                    rc_os = ctl.cmd_run(
+                with self.assertRaises(SystemExit) as ctx_bad_os:
+                    ctl.cmd_run(
                         argparse.Namespace(
                             cwd=str(repo),
                             req="",
@@ -431,9 +435,54 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                             async_mode=True,
                         )
                     )
+            self.assertIn("invalid allowed_paths", str(ctx_bad_os.exception))
+
+            # Valid OpenSpec allowed_paths requires approval first, then binds scope lock & batch payload
+            (ch_dir / "proposal.md").write_text(
+                '---\nallowed_paths: ["src/core/**"]\n---\n# Demo\n',
+                encoding="utf-8",
+            )
+            approvals_os = tmp_p / "approvals-os"
+            locks_os = tmp_p / "locks-os"
+            with (
+                mock.patch.object(ctl, "INDEX_FILE", tmp_p / "idx-os.json"),
+                mock.patch.object(ctl, "BATCHES_DIR", batches_dir),
+                mock.patch.object(ctl, "APPROVALS_DIR", approvals_os),
+                mock.patch.object(ctl, "SCOPE_LOCKS_DIR", locks_os),
+                mock.patch.object(ctl, "ensure_installed", return_value={"ok": True}),
+                mock.patch.object(ctl.subprocess, "run", return_value=fake_emit),
+                mock.patch.object(ctl, "default_req_dir", return_value=tmp_p / "empty-req-dir"),
+            ):
+                with redirect_stdout(io.StringIO()):
+                    ctl.cmd_approve_change(
+                        argparse.Namespace(
+                            cwd=str(repo),
+                            change_id="demo-change",
+                            change_dir="",
+                            reference="user approved demo-change",
+                            source="user-cli",
+                        )
+                    )
+                    rc_os = ctl.cmd_run(
+                        argparse.Namespace(
+                            cwd=str(repo),
+                            req="",
+                            accept="",
+                            cmd="",
+                            base_ref="",
+                            commit_msg_file="",
+                            commit_policy="",
+                            commit_profile="initial",
+                            review_profile="fast",
+                            model="",
+                            timeout=60,
+                            async_mode=True,
+                        )
+                    )
             self.assertEqual(rc_os, 0)
             os_batch = json.loads(list(batches_dir.glob("*.json"))[0].read_text(encoding="utf-8"))
-            self.assertEqual(os_batch["allowed_paths"], [])
+            self.assertEqual(os_batch["allowed_paths"], ["src/core/**"])
+            self.assertTrue(os_batch["is_track3_contract"])
 
     def test_path_glob_semantics(self) -> None:
         runner = _load_module("gov_runner_s13_glob", ROOT / "scripts/gov_runner.py")
@@ -513,6 +562,7 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
 
             with (
                 mock.patch.object(ctl, "BATCHES_DIR", batches_dir),
+                mock.patch.object(ctl, "SCOPE_LOCKS_DIR", tmp_p / "scope-locks"),
                 mock.patch.object(ctl, "ensure_installed", return_value={"ok": True}),
                 mock.patch.object(ctl.subprocess, "run", side_effect=_passthrough_git_mock_emit),
             ):

@@ -24,7 +24,8 @@ Use this reference in `pre-mr` read-only reviews and in `fast` reviews escalated
    - **Activate when**: Diff adds, removes, relaxes, or renames an enum value, schema constraint (`minItems`, nullable, field type), status/error code, event payload, shared configuration flag, or canonical entity projection shared across steps.
    - **Check**:
      - Search `{CWD}` (using pre-indexed consumer references when available) for all implementations, producers, serializers, validators, UI/API consumers, and contract tests of that symbol so no sibling path or downstream consumer is left out of sync.
-     - When multiple steps in one execution plan project the same canonical entity ID, verify they resolve consistent names, keys, and versions rather than diverging across stale snapshots and live tables.
+     - When multiple steps in one execution plan project the same canonical entity ID, verify they resolve consistent names, keys, and versions rather than diverging across stale snapshots and live tables;
+     - **Single-Source Authority (No Secondary Re-Implementations)**: never introduce a parallel fast-path or simplified secondary parser/scanner/filter in downstream formatting or presentation layers without measured bottleneck evidence—emit structured span/state metadata from the single upstream authority, never infer business state from rounded or truncated display values, and assert exact equivalence across parallel views/sibling protocols in the same test.
 
 2. **Durable Side-Effect & Re-Entry Safety (`durable_safety`)**
    - **Activate when**: Diff performs database writes, external HTTP/RPC calls, file/checkpoint persistence, queue publishing, skip-write/empty-result branches, or state-machine transitions.
@@ -32,7 +33,8 @@ Use this reference in `pre-mr` read-only reviews and in `fast` reviews escalated
      - Crash/failure after an external or durable side effect succeeds but before local row, ack, or checkpoint is recorded -> retry/recovery must not duplicate side effects or corrupt state;
      - Failure after durable commit but before response/watermark advancement -> re-entry must converge idempotently (unique key or conditional `WHERE status = ...` CAS guard);
      - First execution vs retry/recovery must not mix temporary and persistent identities;
-     - When a branch skips persistence on empty results while non-empty results persist under a per-turn/per-request unique key, verify empty-then-non-empty, non-empty-then-empty, concurrent execution, and retries against previously persisted empty records cannot produce contradictory terminal outcomes or false conflicts.
+     - When a branch skips persistence on empty results while non-empty results persist under a per-turn/per-request unique key, verify empty-then-non-empty, non-empty-then-empty, concurrent execution, and retries against previously persisted empty records cannot produce contradictory terminal outcomes or false conflicts;
+     - **Lock & Resource Ownership Across Waits**: synchronous DB row locks (`SELECT ... FOR UPDATE`) or exclusive resource handles must never span suspended waits (`await`) or cross-task scheduling between lock acquisition and `commit()`/`rollback()`, and generators/iterators must release underlying handles or decoders before yielding across asynchronous waits.
 
 3. **Pagination, Query & Bounded-Payload Liveness (`liveness_bounds`)**
    - **Activate when**: Diff writes or alters SQL joins, `IN (...)` batches, `LIMIT`/cursor/offset pagination, per-entity soft caps, queue polling, or size-bounded context/snapshot builders.
@@ -41,13 +43,14 @@ Use this reference in `pre-mr` read-only reviews and in `fast` reviews escalated
      - Paginated/cursor `ORDER BY` on non-unique columns (timestamp, score, priority) must include a unique tie-breaker key (e.g., `, id ASC`) to prevent skipped or duplicated rows;
      - `LEFT JOIN` predicates must filter the intended alias without turning unmapped optional rows into whole-batch failures, and dynamic `IN` lists with large upper bounds must be chunked;
      - When a per-entity soft cap truncates records before returning, verify downstream steps that depend on completeness, uniqueness, or ambiguity detection inspect pre-truncation evidence;
-     - Size-bounded payloads must reserve mandatory base facts before filling optional display fields.
+     - Size-bounded payloads must reserve mandatory base facts before filling optional display fields;
+     - **Partial-Failure Sole-Survivor & Downstream Shortcut Audit**: for batch or multi-step pipelines with partial failure or empty-chunk degradation, verify sole-survivor edge cases (only first, only middle, or only last item succeeds); whenever upstream filtering/skipping is added, re-audit downstream `len(x) <= 1` or shortcut early-return branches so a sole surviving non-first item never drops offsets, labels, or state markers.
 
 4. **Target Baseline Counterfactual & Repair Closure (`target_counterfactual`)**
    - **Activate when**: Diff adds conditional branches, fallback paths, or bugfixes.
    - **Check**:
-     - Inputs outside the new branch must preserve exact target-branch return values, nullability, and exception behavior (no silent exception swallowing);
-     - Regression tests must cover the primary failure case plus applicable retry/recovery or boundary/multi-step cases so a direct one-line patch cannot be immediately bypassed by an adjacent state combination.
+     - **Baseline Four Conservations**: whenever replacing, narrowing, or bypassing a target-baseline traversal, extraction, filter, routing, or fallback path, verify: (1) *scope/visibility does not silently widen* (positive and negative controls); (2) *source cardinality stays exact* (overlapping inputs emit each source item once without dropping legitimate duplicates); (3) *unchanged-domain preservation*—preserve exact observable behavior for every input domain not intentionally altered by the requirement, and construct positive and negative controls for each newly added filter, routing, exclusion, or fallback branch; (4) *fallback/out-of-branch parity*—inputs outside the new branch and degraded/fallback intersections preserve exact target-branch ordering, return values, nullability, and exception behavior (no silent exception swallowing);
+     - **Seam Verification & No Stripped-Wrapper False Greens**: before adopting new or altered third-party/low-level API parameters, verify default scope, clipping, and exception contracts via source inspection or a minimal boundary probe; regression tests must cover primary plus adjacent retry/recovery/boundary cases through real outer entrypoints with full context rather than stripping arguments (`request=None`/`deadline=None`) to force false greens.
 
 5. **External & Exception Diagnosability (`diagnosability_context`)**
    - **Activate when**: Diff adds or alters external I/O calls (HTTP/RPC/DB/MQ/CLI), transaction startup wrappers, or `catch`/`except` error-handling blocks.
@@ -76,4 +79,5 @@ Use this reference in `pre-mr` read-only reviews and in `fast` reviews escalated
    - **Activate when**: Diff adds database/RPC queries, existence probes, chunked batch loops, or enforces plan-level statement/memory budgets.
    - **Check**:
      - Every physical statement executed—including pre-check/existence probes and chunked data queries—must be accounted for in the plan's budget BEFORE execution begins;
-     - Insufficient remaining budget must reject with zero reads, failed probes must not refund consumed budget, and a mid-batch overflow/failure must never publish partial facts.
+     - Insufficient remaining budget must reject with zero reads, failed probes must not refund consumed budget, and a mid-batch overflow/failure must never publish partial facts;
+     - **Single Total Time-Budget Authority**: enforce one total time-budget authority for the business operation; nested transport or resource guards may apply local caps only by inheriting the remaining budget with explicit cancellation and cleanup ownership.

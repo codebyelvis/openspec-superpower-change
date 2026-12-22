@@ -23,7 +23,58 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable
 
-NON_BUSINESS_SEGMENTS = frozenset({"docs", "doc", "test", "tests", "__tests__", "fixtures"})
+NON_BUSINESS_SEGMENTS = frozenset({"docs", "doc"})
+GOVERNANCE_BASENAMES = frozenset({"skill.md", "agents.md", "gemini.md", "claude.md"})
+TRIVIAL_PROSE_BASENAMES = frozenset({"readme.md", "readme_cn.md", "changelog.md", "contributing.md", "license", "license.md"})
+TRIVIAL_PROSE_DISALLOWED_TOKENS = ("spec", "contract", "invariant", "rule", "policy", "schema", "migration", "prompt", "permission", "security", "auth")
+HIGH_RISK_PATH_SEGMENTS = frozenset({
+    "openspec",
+    "references",
+    "templates",
+    "prompts",
+    "auth",
+    "security",
+    "permission",
+    "permissions",
+    "migration",
+    "migrations",
+    "mapper",
+    "dao",
+    "repository",
+    "connector",
+    "gateway",
+    "executor",
+    "guard",
+    "snapshot",
+    "deploy",
+    "k8s",
+})
+HIGH_RISK_STEM_RE = re.compile(
+    r"(?:mapper|dao|repository|connector|gateway|executor|guard|snapshot|schema|migration)(?:impl)?",
+    re.IGNORECASE,
+)
+ASSERTION_WEAKENING_DIFF_RE = re.compile(
+    r"(?m)^(?:-(?!--).*?(?:\b(?:self\.|Assertions\.)?assert(?:[A-Z_]\w*)?\b|\bverify\s*\(|\bexpect\s*\()|\+(?!\+\+).*?(?:@Disabled|@Ignore|@unittest\.skip|@pytest\.mark\.skip|\.skip\s*\())"
+)
+BARE_REJECTION_RE = re.compile(
+    r"^(?:证据不足|无法确认|不能确认|暂无法确认|无法核实|暂时无法核实|未证实|无证据|缺乏证据|待核实|insufficient\s+evidence|unconfirmed|cannot\s+verify|not\s+proven|no\s+evidence|needs?\s+more\s+evidence|unclear)[。.!！\s]*$",
+    re.IGNORECASE,
+)
+UNVERIFIED_DISCLAIMER_RE = re.compile(
+    r"(?:证据不足|无法确认|不能确认|暂无法确认|无法核实|暂时无法核实|未证实|无证据|缺乏证据|待核实"
+    r"|insufficient\s+evidence|unconfirmed|cannot\s+verify|not\s+proven|no\s+evidence|needs?\s+more\s+evidence)",
+    re.IGNORECASE,
+)
+REFUTATION_FILE_LINE_RE = re.compile(r"([A-Za-z0-9_./-]+\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)")
+REFUTATION_FILE_RE = re.compile(r"([A-Za-z0-9_./-]+\.[A-Za-z][A-Za-z0-9]{0,7})")
+REFUTATION_SYMBOL_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+NON_SYMBOL_LABELS = frozenset({"P0", "P1", "P2", "P3", "PASS", "FAIL", "TRUE", "FALSE", "NONE", "NULL"})
+TEST_OR_FIXTURE_SEGMENTS = frozenset({"test", "tests", "__tests__", "fixture", "fixtures", "testdata", "mock", "mocks"})
+TEST_FILE_NAME_RE = re.compile(
+    r"^(?:test_.*|.*_test\.[A-Za-z0-9]+|.*(?:Tests?|Spec)\.(?:java|kt|ts|tsx|js|jsx|py|go|rs)|.*\.(?:test|spec)\.[A-Za-z0-9]+|conftest\.py)$",
+    re.IGNORECASE,
+)
+VALID_DISPOSITIONS = frozenset({"incorporated", "rejected", "needs_verification"})
 DOC_SPEC_KEYWORDS = (
     "invariant",
     "invariants",
@@ -227,25 +278,97 @@ def parse_changed_files_manifest(changed_txt: Path) -> list[str]:
     return sorted(files)
 
 
-def _is_non_business_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/")
+def _is_trivial_prose_doc(rel_path: str) -> bool:
+    """Strict positive allowlist for Tier 0 single-pass prose-only documentation files."""
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    if not norm:
+        return False
     segs = [s.lower() for s in norm.split("/") if s]
-    if any(s in NON_BUSINESS_SEGMENTS for s in segs):
+    base = segs[-1]
+    if base in GOVERNANCE_BASENAMES:
+        return False
+    if any(s in ("references", "templates", "openspec", "prompts", "specs", "fixtures", "test", "tests", "__tests__", "scripts", "src") for s in segs):
+        return False
+    if len(segs) >= 2 and segs[0] == "docs" and segs[1] == "req":
+        return False
+    if base in TRIVIAL_PROSE_BASENAMES:
         return True
-    low = norm.lower()
-    return low.endswith((".md", ".txt", ".rst"))
+    if segs[0] in ("docs", "doc") and base.endswith((".md", ".txt", ".rst")):
+        if any(tok in norm.lower() for tok in TRIVIAL_PROSE_DISALLOWED_TOKENS):
+            return False
+        return True
+    return False
 
 
-def should_use_dual_pre_mr(pre_mr_mode: str, changed_files: list[str]) -> tuple[bool, str]:
+def _is_test_or_fixture_path(norm: str) -> bool:
+    segs = [s.lower() for s in norm.split("/") if s]
+    base = segs[-1] if segs else ""
+    if any(s in TEST_OR_FIXTURE_SEGMENTS for s in segs[:-1]):
+        return True
+    if base in TEST_OR_FIXTURE_SEGMENTS:
+        return True
+    return bool(TEST_FILE_NAME_RE.match(base))
+
+
+def is_mandatory_high_risk_change(changed_files: list[str], diff_text: str = "") -> tuple[bool, list[str]]:
+    """Return (is_high_risk, reasons) for files/diffs that MUST stay in dual-blind review."""
+    reasons: list[str] = []
+    seen: set[str] = set()
+    for raw_path in changed_files:
+        norm = raw_path.replace("\\", "/").lstrip("./")
+        low = norm.lower()
+        segs = [s.lower() for s in norm.split("/") if s]
+        base = segs[-1] if segs else ""
+        if base in GOVERNANCE_BASENAMES:
+            key = f"governance:{norm}"
+        elif low.endswith(".sql") or "schema" in base or "migration" in base:
+            key = f"schema_or_sql:{norm}"
+        elif _is_test_or_fixture_path(norm):
+            key = f"test_or_fixture:{norm}"
+        elif any(s in HIGH_RISK_PATH_SEGMENTS for s in segs) or HIGH_RISK_STEM_RE.search(base):
+            key = f"high_risk_path:{norm}"
+        elif len(segs) >= 2 and segs[0] == "docs" and segs[1] == "req":
+            key = f"req_contract:{norm}"
+        elif segs and segs[0] == "specs":
+            key = f"spec_contract:{norm}"
+        elif base.endswith((".yaml", ".yml", ".toml", ".ini", ".conf", ".json", ".properties", ".xml")) and any(
+            k in low for k in ("deploy", "k8s", "helm", "ci", "workflow", "security", "auth", "perm", "policy", "rbac")
+        ):
+            key = f"config_security:{norm}"
+        else:
+            continue
+        if key not in seen:
+            seen.add(key)
+            reasons.append(key)
+    if diff_text and ASSERTION_WEAKENING_DIFF_RE.search(diff_text):
+        reasons.append("diff_test_assertion_weakening")
+    return bool(reasons), reasons
+
+
+def _is_non_business_path(rel_path: str) -> bool:
+    """Compatibility alias kept strictly as positive allowlist for trivial prose docs."""
+    return _is_trivial_prose_doc(rel_path)
+
+
+def should_use_dual_pre_mr(
+    pre_mr_mode: str,
+    changed_files: list[str],
+    diff_text: str = "",
+) -> tuple[bool, str]:
     mode = (pre_mr_mode or "").strip().lower()
+    is_high_risk, risk_reasons = is_mandatory_high_risk_change(changed_files, diff_text=diff_text)
+    if is_high_risk:
+        return True, f"forced_dual_high_risk:{','.join(risk_reasons[:4])}"
     if mode == "dual":
         return True, "explicit_dual"
-    if mode == "single" or not mode:
+    if mode == "single":
+        return False, "explicit_single_non_high_risk"
+    if not mode:
         return False, "single_or_legacy"
     if mode == "auto":
         if not changed_files:
             return False, "auto_empty_manifest"
-        if len(changed_files) <= 2 and all(_is_non_business_path(p) for p in changed_files):
+        if len(changed_files) <= 2 and all(_is_trivial_prose_doc(p) for p in changed_files):
             return False, "auto_trivial_non_business"
         return True, "auto_business_or_multi_file"
     return True, f"unknown_mode_default_dual:{mode}"
@@ -691,8 +814,159 @@ def validate_blind_review(payload: dict[str, Any] | None, expected_files: list[s
     }
 
 
+def _path_locatable_in_context(
+    rel_path: str,
+    *,
+    work_cwd: Path | None = None,
+    changed_files: list[str] | None = None,
+) -> bool:
+    norm = _norm_path(rel_path)
+    if not norm or ("." not in Path(norm).name and "/" not in norm):
+        return False
+    if work_cwd is None and changed_files is None:
+        return True
+    changed_set = {_norm_path(f) for f in (changed_files or []) if _norm_path(f)}
+    if norm in changed_set:
+        return True
+    if work_cwd is not None:
+        cand = Path(work_cwd) / norm
+        if cand.is_file():
+            return True
+    return False
+
+
+def _resolve_context_file(rel_path: str, work_cwd: Path | None) -> Path | None:
+    if work_cwd is None:
+        return None
+    norm = _norm_path(rel_path)
+    if not norm:
+        return None
+    root = Path(work_cwd).resolve()
+    cand = (root / norm).resolve()
+    if cand != root and root not in cand.parents:
+        return None
+    return cand if cand.is_file() else None
+
+
+def _symbol_exists_in_text(sym: str, text: str) -> bool:
+    sym_clean = str(sym or "").strip().strip("`")
+    while sym_clean.endswith("()"):
+        sym_clean = sym_clean[:-2]
+    if not sym_clean:
+        return False
+    if re.search(rf"\b{re.escape(sym_clean)}\b", text):
+        return True
+    if "." in sym_clean:
+        parts = [p for p in sym_clean.split(".") if p]
+        if parts and all(re.search(rf"\b{re.escape(p)}\b", text) for p in parts):
+            return True
+    return False
+
+
+def _substantive_prose_len(text: str) -> int:
+    stripped = REFUTATION_FILE_LINE_RE.sub(" ", text)
+    stripped = REFUTATION_FILE_RE.sub(" ", stripped)
+    stripped = REFUTATION_SYMBOL_RE.sub(" ", stripped)
+    return len(re.findall(r"[\u4e00-\u9fffA-Za-z0-9]", stripped))
+
+
+def _has_verifiable_refutation_evidence(
+    reason: str,
+    *,
+    refutation: Any = None,
+    work_cwd: Path | None = None,
+    changed_files: list[str] | None = None,
+) -> bool:
+    """Verify a P0/P1 rejection/downgrade provides locatable code/fact evidence (never bare backtick tags, bare path:line, or fabricated lines/symbols)."""
+    cleaned = " ".join(str(reason or "").split())
+    if cleaned and (BARE_REJECTION_RE.match(cleaned) or UNVERIFIED_DISCLAIMER_RE.search(cleaned)):
+        return False
+
+    if isinstance(refutation, dict):
+        ev_path = _norm_path(refutation.get("evidence_path"))
+        ev_line = refutation.get("evidence_line")
+        ev_sym = str(refutation.get("evidence_symbol") or "").strip().strip("`")
+        counter_fact = " ".join(str(refutation.get("counter_fact") or "").split())
+        why_invalid = " ".join(str(refutation.get("why_candidate_is_invalid") or "").split())
+        if not ev_path or not _path_locatable_in_context(ev_path, work_cwd=work_cwd, changed_files=changed_files):
+            return False
+        ev_line_present = ev_line is not None and ev_line != ""
+        ev_sym_present = bool(ev_sym)
+        if not (ev_line_present or ev_sym_present):
+            return False
+        if ev_line_present and (not isinstance(ev_line, int) or isinstance(ev_line, bool) or ev_line <= 0):
+            return False
+        if ev_sym_present and (ev_sym.upper() in NON_SYMBOL_LABELS or not re.match(r"^[A-Za-z_][A-Za-z0-9_.()]{2,}$", ev_sym)):
+            return False
+        if len(counter_fact) < 12 or len(why_invalid) < 12:
+            return False
+        if UNVERIFIED_DISCLAIMER_RE.search(counter_fact) or UNVERIFIED_DISCLAIMER_RE.search(why_invalid):
+            return False
+        if work_cwd is not None:
+            real_file = _resolve_context_file(ev_path, work_cwd)
+            if real_file is None:
+                return False
+            file_text = real_file.read_text(encoding="utf-8", errors="replace")
+            line_count = len(file_text.splitlines())
+            if ev_line_present and not (1 <= ev_line <= line_count):
+                return False
+            if ev_sym_present and not _symbol_exists_in_text(ev_sym, file_text):
+                return False
+        return True
+
+    if len(cleaned) < 16 or _substantive_prose_len(cleaned) < 10:
+        return False
+    # Plain reason fallback requires substantive explanation prose PLUS ALL cited anchors verified (no OR-masking)
+    fl_matches = REFUTATION_FILE_LINE_RE.findall(cleaned)
+    file_matches = REFUTATION_FILE_RE.findall(cleaned)
+    sym_matches = [s for s in REFUTATION_SYMBOL_RE.findall(cleaned) if s.upper() not in NON_SYMBOL_LABELS]
+    if not fl_matches and not (file_matches and sym_matches):
+        return False
+
+    for cited_path, cited_line in fl_matches:
+        line_no = int(cited_line)
+        if line_no <= 0 or not _path_locatable_in_context(cited_path, work_cwd=work_cwd, changed_files=changed_files):
+            return False
+        if work_cwd is not None:
+            real_file = _resolve_context_file(cited_path, work_cwd)
+            if real_file is None:
+                return False
+            line_count = len(real_file.read_text(encoding="utf-8", errors="replace").splitlines())
+            if not (1 <= line_no <= line_count):
+                return False
+
+    if sym_matches:
+        cited_files = [
+            fp
+            for fp in dict.fromkeys([p for p, _ in fl_matches] + list(file_matches))
+            if _path_locatable_in_context(fp, work_cwd=work_cwd, changed_files=changed_files)
+        ]
+        if not cited_files:
+            return False
+        if work_cwd is not None:
+            cited_texts: list[str] = []
+            for fp in cited_files:
+                real_file = _resolve_context_file(fp, work_cwd)
+                if real_file is not None:
+                    cited_texts.append(real_file.read_text(encoding="utf-8", errors="replace"))
+            if not cited_texts:
+                return False
+            for sym in sym_matches:
+                if not any(_symbol_exists_in_text(sym, txt) for txt in cited_texts):
+                    return False
+
+    return True
+
+
 def _validate_dispositions(
-    raw_disps: Any, expected_count: int, final_count: int, label: str
+    raw_disps: Any,
+    expected_count: int,
+    final_count: int,
+    label: str,
+    raw_candidates: list[dict[str, Any]] | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    work_cwd: Path | None = None,
+    changed_files: list[str] | None = None,
 ) -> list[str]:
     errs: list[str] = []
     if not isinstance(raw_disps, list):
@@ -712,16 +986,47 @@ def _validate_dispositions(
         seen.add(ci)
         disp = str(d.get("disposition") or "").strip().lower()
         fi = d.get("final_index")
+        reason = d.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            errs.append(f"{label}[{idx}].reason missing")
+            reason_str = ""
+        else:
+            reason_str = reason.strip()
+
+        raw_cand = (
+            raw_candidates[ci]
+            if isinstance(raw_candidates, list) and ci < len(raw_candidates) and isinstance(raw_candidates[ci], dict)
+            else None
+        )
+        raw_sev = str((raw_cand or {}).get("severity") or "").strip().upper()
+
         if disp == "incorporated":
             if not isinstance(fi, int) or isinstance(fi, bool) or not (0 <= fi < final_count):
                 errs.append(f"{label}[{idx}] incorporated final_index invalid: {fi!r}")
+            elif raw_sev in ALWAYS_BLOCKING_SEVERITIES and isinstance(findings, list) and fi < len(findings) and isinstance(findings[fi], dict):
+                final_sev = str(findings[fi].get("severity") or "").strip().upper()
+                if final_sev not in ALWAYS_BLOCKING_SEVERITIES and not _has_verifiable_refutation_evidence(
+                    reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
+                ):
+                    errs.append(
+                        f"unsubstantiated_high_severity_downgrade: {label}[{idx}] (candidate {ci}, {raw_sev} -> {final_sev or '?'}) "
+                        "downgraded without verifiable source/fact refutation anchor"
+                    )
         elif disp == "rejected":
             if fi != -1:
                 errs.append(f"{label}[{idx}] rejected must set final_index=-1, got {fi!r}")
+            if raw_sev in ALWAYS_BLOCKING_SEVERITIES and not _has_verifiable_refutation_evidence(
+                reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
+            ):
+                errs.append(
+                    f"unsubstantiated_high_severity_rejection: {label}[{idx}] (candidate {ci}, {raw_sev}) "
+                    "rejected without verifiable source/fact refutation anchor"
+                )
+        elif disp == "needs_verification":
+            if fi != -1 and not (isinstance(fi, int) and not isinstance(fi, bool) and 0 <= fi < final_count):
+                errs.append(f"{label}[{idx}] needs_verification final_index invalid: {fi!r}")
         else:
             errs.append(f"{label}[{idx}].disposition invalid: {disp!r}")
-        if not isinstance(d.get("reason"), str) or not d["reason"].strip():
-            errs.append(f"{label}[{idx}].reason missing")
     missing = sorted(set(range(expected_count)) - seen)
     if missing:
         errs.append(f"{label} missing candidate indices: {missing}")
@@ -734,6 +1039,9 @@ def validate_arbitration(
     a_count: int,
     b_count: int,
     require_real_chain: bool = False,
+    a_candidates: list[dict[str, Any]] | None = None,
+    b_candidates: list[dict[str, Any]] | None = None,
+    work_cwd: Path | None = None,
 ) -> dict[str, Any]:
     """Deterministically validate Arbiter output: coverage, findings schema, and A/B dispositions."""
     expected_set = {_norm_path(f) for f in expected_files if _norm_path(f)}
@@ -758,8 +1066,31 @@ def validate_arbitration(
         for idx, item in enumerate(findings):
             errors.extend(_validate_finding_item(item, idx, "findings"))
 
-    errors.extend(_validate_dispositions(payload.get("reviewer_a_dispositions"), a_count, final_count, "reviewer_a_dispositions"))
-    errors.extend(_validate_dispositions(payload.get("reviewer_b_dispositions"), b_count, final_count, "reviewer_b_dispositions"))
+    findings_list = findings if isinstance(findings, list) else None
+    errors.extend(
+        _validate_dispositions(
+            payload.get("reviewer_a_dispositions"),
+            a_count,
+            final_count,
+            "reviewer_a_dispositions",
+            raw_candidates=a_candidates,
+            findings=findings_list,
+            work_cwd=work_cwd,
+            changed_files=expected_files,
+        )
+    )
+    errors.extend(
+        _validate_dispositions(
+            payload.get("reviewer_b_dispositions"),
+            b_count,
+            final_count,
+            "reviewer_b_dispositions",
+            raw_candidates=b_candidates,
+            findings=findings_list,
+            work_cwd=work_cwd,
+            changed_files=expected_files,
+        )
+    )
 
     if require_real_chain:
         rc = payload.get("real_chain_evidence")
@@ -793,8 +1124,14 @@ def partition_pre_mr_findings(
     """Partition findings into (blocking, advisory, filtered_out).
 
     Policy:
-      - P3 / confidence < threshold / out-of-scope path -> filtered_out
-      - P0 / P1 (high-confidence, in-scope) -> always blocking
+      - P3 / out-of-scope path -> filtered_out
+      - P0 / P1 (in-scope):
+          * NEVER silently dropped into filtered_out due to confidence < threshold
+          * confidence >= threshold (and not marked needs_verification) -> triage_bucket='blocking'
+          * confidence < threshold or status='needs_verification' -> placed in blocking list
+            with triage_bucket='needs_verification' (promoted to 'needs_human_verify' if unresolved
+            after the bounded 1-turn targeted supplement)
+      - P2 (confidence < threshold) -> filtered_out
       - P2 (high-confidence, in-scope):
           * likelihood in {low, very_low} AND recommended_action in {defer_with_note, accept_as_is}
             -> advisory (non-blocking PASS, surfaced in triage table & MR risk-note draft)
@@ -806,17 +1143,38 @@ def partition_pre_mr_findings(
     advisory: list[dict[str, Any]] = []
     filtered_out: list[dict[str, Any]] = []
     for item in findings:
+        if not isinstance(item, dict):
+            filtered_out.append({"severity": "?", "path": "?", "filter_reasons": ["malformed_finding_item"]})
+            continue
         sev = str(item.get("severity") or "").strip().upper()
         path = _norm_path(item.get("path"))
         conf = float(item.get("confidence") or 0)
         triage = _normalize_triage_fields(item)
+        in_scope = (not expected_set) or (path in expected_set)
         reasons: list[str] = []
         if sev not in BLOCKING_SEVERITIES:
             reasons.append(f"non_blocking_severity:{sev}")
+        if not in_scope:
+            reasons.append(f"out_of_scope_path:{path}")
+        if sev in ALWAYS_BLOCKING_SEVERITIES and in_scope:
+            enriched = {**item, **triage, "severity": sev, "path": path}
+            status_raw = str(item.get("status") or "").strip().lower()
+            if conf < confidence_threshold or status_raw == "needs_verification":
+                nv_reason = (
+                    f"low_confidence_high_severity:{conf:.0f}<{confidence_threshold}"
+                    if conf < confidence_threshold
+                    else "arbiter_needs_verification"
+                )
+                blocking.append({
+                    **enriched,
+                    "triage_bucket": "needs_verification",
+                    "needs_verification_reason": nv_reason,
+                })
+            else:
+                blocking.append({**enriched, "triage_bucket": "blocking"})
+            continue
         if conf < confidence_threshold:
             reasons.append(f"below_confidence_threshold:{conf:.0f}<{confidence_threshold}")
-        if expected_set and path not in expected_set:
-            reasons.append(f"out_of_scope_path:{path}")
         if reasons:
             filtered_out.append({**item, **triage, "severity": sev, "path": path, "filter_reasons": reasons})
             continue
@@ -1139,10 +1497,10 @@ def build_arbiter_prompt(
     }}
   ],
   "reviewer_a_dispositions": [
-    {{"candidate_index": 0, "disposition": "incorporated|rejected", "final_index": 0, "reason": "核实或证伪依据"}}
+    {{"candidate_index": 0, "disposition": "incorporated|rejected|needs_verification", "final_index": 0, "reason": "核实或源码反证依据（驳回 P0/P1 必须引用真实存在的文件/行号/符号反证，禁止仅写‘证据不足’或空标签）", "refutation": {{"evidence_path": "可选：相对仓库根真实文件", "evidence_line": 123, "evidence_symbol": "可选：具体函数/符号", "counter_fact": "可选：可验证的源码事实", "why_candidate_is_invalid": "可选：为何候选不成立"}}}}
   ],
   "reviewer_b_dispositions": [
-    {{"candidate_index": 0, "disposition": "incorporated|rejected", "final_index": -1, "reason": "核实或证伪依据"}}
+    {{"candidate_index": 0, "disposition": "incorporated|rejected|needs_verification", "final_index": -1, "reason": "核实或源码反证依据"}}
   ]{real_chain_json}
 }}
 ```"""
@@ -1151,9 +1509,9 @@ def build_arbiter_prompt(
 def build_arbiter_supplement_prompt(
     changed_files: list[str], a_count: int, b_count: int, validation: dict[str, Any]
 ) -> str:
-    return f"""继续当前 `arbiter` 裁决。上一次 JSON 输出未通过机械校验，请修正后重新输出完整合法 JSON 代码块：
+    return f"""继续当前 `arbiter` 裁决。上一次 JSON 输出未通过机械校验或含待定向补证的高危候选（`P0`/`P1`），请核查后重新输出完整合法 JSON 代码块：
 
-- 校验错误：
+- 校验错误/待补证项：
 ```json
 {json.dumps(validation, ensure_ascii=False, indent=2)}
 ```
@@ -1161,7 +1519,9 @@ def build_arbiter_supplement_prompt(
   - `reviewed_files` 必须与权威 manifest（{len(changed_files)} 个文件）一致；
   - `reviewer_a_dispositions` 必须精确覆盖 `0..{a_count - 1}`；
   - `reviewer_b_dispositions` 必须精确覆盖 `0..{b_count - 1}`；
-  - `incorporated` 指向 `findings` 中合法 0-based `final_index`，`rejected` 必须填 `-1`。"""
+  - `incorporated` 指向 `findings` 中合法 0-based `final_index`；
+  - `rejected` 必须填 `-1`；驳回原始 `P0`/`P1` 候选必须提供可核对的源码/事实反证（含文件/行号/符号），严禁仅写“证据不足”。
+  - 若确实仍无法证实或证伪，请诚实标记 `needs_verification`（交人工核验，不盲目阻断自动返修）。"""
 
 
 def _md_cell(text: str, limit: int = 120) -> str:
@@ -1179,25 +1539,28 @@ def render_pre_mr_report(
     require_real_chain: bool,
     validation_errors: list[str] | None = None,
     advisory: list[dict[str, Any]] | None = None,
+    unresolved_high_severity: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render standard AUTOLOOP_VERDICT markdown report with risk triage table & MR risk-note draft."""
     val_errs = list(validation_errors or [])
     advisory_list = list(advisory or [])
-    passed = (len(blocking) == 0) and (len(val_errs) == 0)
+    unresolved_list = list(unresolved_high_severity or [])
+    passed = (len(blocking) == 0) and (len(val_errs) == 0) and (len(unresolved_list) == 0)
     lines: list[str] = [f"AUTOLOOP_VERDICT: {'PASS' if passed else 'FAIL'}"]
 
     if val_errs:
         lines.append("Pre-MR 双路裁决结构化校验未通过（Fail-Closed）：")
         for err in val_errs:
             lines.append(f"- {err}")
-    elif not blocking and not advisory_list:
+    elif not blocking and not advisory_list and not unresolved_list:
         lines.append("0 阻塞发现")
-    elif not blocking and advisory_list:
+    elif not blocking and advisory_list and not unresolved_list:
         lines.append(f"0 阻塞发现（含 {len(advisory_list)} 项低频/不改风险清单项，不阻断 PASS，建议写入 MR 评论留档）")
     else:
         advisory_note = f"；另有 {len(advisory_list)} 项低频/不改风险清单项不阻断 PASS" if advisory_list else ""
+        unresolved_note = f"；另有 {len(unresolved_list)} 项待人工核验高危候选（needs_human_verify，禁止自动返修）" if unresolved_list else ""
         lines.append(
-            f"共确认 {len(blocking)} 项阻塞发现（`confidence >= {DEFAULT_CONFIDENCE_THRESHOLD}`，已锚定本 MR 变更行{advisory_note}）："
+            f"共确认 {len(blocking)} 项阻塞发现（`confidence >= {DEFAULT_CONFIDENCE_THRESHOLD}`，已锚定本 MR 变更行{advisory_note}{unresolved_note}）："
         )
         for idx, f in enumerate(blocking, start=1):
             triage = _normalize_triage_fields(f)
@@ -1212,6 +1575,15 @@ def render_pre_mr_report(
             if triage["triage_reason"]:
                 lines.append(f"   - 风险判断：{triage['triage_reason']}")
             lines.append(f"   - 修复与闭包：{f['fix_direction']}（需守住边界：{f['post_fix_counterfactual']}）")
+
+    if unresolved_list:
+        lines.append("")
+        lines.append("### 待人工核验高危候选（needs_human_verify，auto_repair_allowed=false）")
+        for idx, item in enumerate(unresolved_list, start=1):
+            lines.append(
+                f"{idx}. [{item.get('severity', 'P1')}] `{item.get('path', '?')}:{item.get('line', '?')}`"
+                f"（来源 `{item.get('source', 'arbiter')}`，状态 `needs_human_verify`）：{item.get('root_cause', item.get('reason', ''))}"
+            )
 
     triaged_all = [*blocking, *advisory_list]
     if triaged_all and not val_errs:
@@ -1455,8 +1827,10 @@ def run_dual_pre_mr_review(
 
     a_payload = res_a["payload"]
     b_payload = res_b["payload"]
-    a_count = len(a_payload.get("candidates") or [])
-    b_count = len(b_payload.get("candidates") or [])
+    a_candidates = a_payload.get("candidates") or []
+    b_candidates = b_payload.get("candidates") or []
+    a_count = len(a_candidates)
+    b_count = len(b_candidates)
 
     arb_prompt = build_arbiter_prompt(
         batch_id=batch_id,
@@ -1491,15 +1865,61 @@ def run_dual_pre_mr_review(
             "coverage_summary": coverage_summary,
         }
 
+    def _collect_needs_verification_items(
+        payload: dict[str, Any] | None,
+        expected_files_arg: list[str],
+    ) -> list[dict[str, Any]]:
+        if not isinstance(payload, dict):
+            return []
+        nv_items: list[dict[str, Any]] = []
+        raw_findings = payload.get("findings") or []
+        if isinstance(raw_findings, list):
+            blk_tmp, _, _ = partition_pre_mr_findings(raw_findings, expected_files_arg, confidence_threshold=confidence_threshold)
+            for item in blk_tmp:
+                if item.get("triage_bucket") == "needs_verification":
+                    nv_items.append(item)
+        for label, cands in (("reviewer_a_dispositions", a_candidates), ("reviewer_b_dispositions", b_candidates)):
+            for d in (payload.get(label) or []):
+                if not isinstance(d, dict) or str(d.get("disposition") or "").strip().lower() != "needs_verification":
+                    continue
+                ci = d.get("candidate_index")
+                cand = cands[ci] if isinstance(ci, int) and 0 <= ci < len(cands) and isinstance(cands[ci], dict) else {}
+                sev = str(cand.get("severity") or "").strip().upper()
+                if sev in ALWAYS_BLOCKING_SEVERITIES or not sev:
+                    nv_items.append({
+                        "severity": sev or "P1",
+                        "path": cand.get("path", "?"),
+                        "line": cand.get("line", 0),
+                        "source": label,
+                        "candidate_index": ci,
+                        "root_cause": cand.get("root_cause") or d.get("reason", ""),
+                        "reason": d.get("reason", ""),
+                        "triage_bucket": "needs_verification",
+                    })
+        return nv_items
+
     arb_payload = extract_json_payload(arb_text)
     arb_validation = validate_arbitration(
-        arb_payload, changed_files, a_count, b_count, require_real_chain=require_real_chain
+        arb_payload,
+        changed_files,
+        a_count,
+        b_count,
+        require_real_chain=require_real_chain,
+        a_candidates=a_candidates,
+        b_candidates=b_candidates,
+        work_cwd=work_cwd,
     )
     arb_supplements = 0
-    while not arb_validation["complete"] and arb_supplements < MAX_SUPPLEMENT_TURNS:
+    while arb_supplements < MAX_SUPPLEMENT_TURNS:
+        nv_pending = _collect_needs_verification_items(arb_payload, changed_files) if arb_validation["complete"] else []
+        if arb_validation["complete"] and not nv_pending:
+            break
         arb_supplements += 1
-        sup_prompt = build_arbiter_supplement_prompt(changed_files, a_count, b_count, arb_validation)
-        fb_sup_prompt = build_self_contained_supplement_prompt(arb_prompt, arb_payload, arb_validation)
+        sup_val_arg = dict(arb_validation)
+        if nv_pending:
+            sup_val_arg["needs_verification_candidates"] = nv_pending
+        sup_prompt = build_arbiter_supplement_prompt(changed_files, a_count, b_count, sup_val_arg)
+        fb_sup_prompt = build_self_contained_supplement_prompt(arb_prompt, arb_payload, sup_val_arg)
         sc, ss, st, se = _call_role_adapter(
             invoke_role,
             f"arbiter_supplement_{arb_supplements}",
@@ -1517,7 +1937,14 @@ def run_dual_pre_mr_review(
         if sp is not None:
             arb_payload = sp
             arb_validation = validate_arbitration(
-                arb_payload, changed_files, a_count, b_count, require_real_chain=require_real_chain
+                arb_payload,
+                changed_files,
+                a_count,
+                b_count,
+                require_real_chain=require_real_chain,
+                a_candidates=a_candidates,
+                b_candidates=b_candidates,
+                work_cwd=work_cwd,
             )
 
     structural_errors: list[str] = []
@@ -1529,11 +1956,125 @@ def run_dual_pre_mr_review(
         structural_errors.append(f"arbiter 裁决校验未闭合：{'; '.join(arb_validation.get('errors') or [])}")
 
     findings_raw = (arb_payload or {}).get("findings") or []
-    blocking, advisory, filtered_out = partition_pre_mr_findings(
-        findings_raw if isinstance(findings_raw, list) else [],
+    findings_raw_list = findings_raw if isinstance(findings_raw, list) else []
+    blocking_all, advisory, filtered_out = partition_pre_mr_findings(
+        findings_raw_list,
         changed_files,
         confidence_threshold=confidence_threshold,
     )
+    # Track exact original 0-based index -> bucket so dispositions reconcile accurately
+    expected_set = {_norm_path(f) for f in changed_files if _norm_path(f)}
+    blocking_indices: set[int] = set()
+    nv_finding_indices: set[int] = set()
+    blocking_by_orig: dict[int, dict[str, Any]] = {}
+    for orig_idx, raw_item in enumerate(findings_raw_list):
+        if not isinstance(raw_item, dict):
+            continue
+        p_blk, p_adv, p_flt = partition_pre_mr_findings(
+            [raw_item], changed_files, confidence_threshold=confidence_threshold
+        )
+        if p_blk:
+            entry = p_blk[0]
+            if entry.get("triage_bucket") == "needs_verification":
+                nv_finding_indices.add(orig_idx)
+            else:
+                blocking_indices.add(orig_idx)
+                blocking_by_orig[orig_idx] = entry
+        del p_adv, p_flt
+
+    # Promote any high-severity blocking finding referenced by a needs_verification disposition
+    promoted_to_nv: set[int] = set()
+    for label in ("reviewer_a_dispositions", "reviewer_b_dispositions"):
+        raw_d_list = (arb_payload or {}).get(label)
+        if not isinstance(raw_d_list, list):
+            continue
+        for d in raw_d_list:
+            if not isinstance(d, dict):
+                continue
+            if str(d.get("disposition") or "").strip().lower() != "needs_verification":
+                continue
+            fi = d.get("final_index")
+            if isinstance(fi, int) and not isinstance(fi, bool) and fi in blocking_indices:
+                promoted_to_nv.add(fi)
+                nv_finding_indices.add(fi)
+                blocking_indices.discard(fi)
+
+    blocking: list[dict[str, Any]] = []
+    unresolved_high_severity: list[dict[str, Any]] = []
+    for orig_idx, raw_item in enumerate(findings_raw_list):
+        if not isinstance(raw_item, dict):
+            continue
+        p_blk, _, _ = partition_pre_mr_findings(
+            [raw_item], changed_files, confidence_threshold=confidence_threshold
+        )
+        if not p_blk:
+            continue
+        entry = p_blk[0]
+        if orig_idx in nv_finding_indices:
+            unresolved_high_severity.append({**entry, "triage_bucket": "needs_human_verify"})
+        else:
+            blocking.append(entry)
+
+    # Positive closure check over EVERY raw P0/P1 candidate from Reviewer A/B:
+    # Closed ONLY when a valid disposition exists AND either:
+    #   (a) rejected with final_index=-1 and verifiable source/fact refutation anchor, OR
+    #   (b) incorporated with valid fi that lands in blocking/nv_finding_indices (or has refutation anchor).
+    # Any other raw P0/P1 (including missing/invalid disposition, arb_payload=None, out-of-scope incorporated
+    # without refutation, etc.) enters needs_human_verify with auto_repair_allowed=False.
+    for label, cands in (("reviewer_a_dispositions", a_candidates), ("reviewer_b_dispositions", b_candidates)):
+        raw_d_list = (arb_payload or {}).get(label) if isinstance(arb_payload, dict) else None
+        disp_by_ci: dict[int, dict[str, Any]] = {}
+        if isinstance(raw_d_list, list):
+            for d in raw_d_list:
+                if not isinstance(d, dict):
+                    continue
+                ci = d.get("candidate_index")
+                if isinstance(ci, int) and not isinstance(ci, bool) and ci not in disp_by_ci:
+                    disp_by_ci[ci] = d
+        for ci, cand in enumerate(cands):
+            if not isinstance(cand, dict):
+                continue
+            sev = str(cand.get("severity") or "").strip().upper()
+            if sev not in ALWAYS_BLOCKING_SEVERITIES:
+                continue
+            d = disp_by_ci.get(ci)
+            if d is None:
+                unresolved_high_severity.append({
+                    "severity": sev,
+                    "path": cand.get("path", "?"),
+                    "line": cand.get("line", 0),
+                    "source": label,
+                    "candidate_index": ci,
+                    "root_cause": cand.get("root_cause") or "missing arbiter disposition",
+                    "reason": "missing_or_invalid_arbiter_disposition",
+                    "triage_bucket": "needs_human_verify",
+                })
+                continue
+            disp_low = str(d.get("disposition") or "").strip().lower()
+            fi = d.get("final_index")
+            reason_str = str(d.get("reason") or "").strip()
+            has_ref = _has_verifiable_refutation_evidence(
+                reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
+            )
+            valid_fi = isinstance(fi, int) and not isinstance(fi, bool) and 0 <= fi < len(findings_raw_list)
+            if disp_low == "rejected" and fi == -1 and has_ref:
+                continue
+            if disp_low == "incorporated" and valid_fi and (fi in blocking_indices or fi in nv_finding_indices or has_ref):
+                continue
+            if disp_low == "needs_verification" and valid_fi and fi in nv_finding_indices:
+                # Already accounted for via unresolved_high_severity from nv_finding_indices
+                continue
+            unresolved_high_severity.append({
+                "severity": sev,
+                "path": cand.get("path", "?"),
+                "line": cand.get("line", 0),
+                "source": label,
+                "candidate_index": ci,
+                "root_cause": cand.get("root_cause") or reason_str,
+                "reason": reason_str or f"unclosed_disposition:{disp_low}",
+                "triage_bucket": "needs_human_verify",
+            })
+    del blocking_all, blocking_by_orig, promoted_to_nv, expected_set
 
     coverage_summary["arbiter"] = {
         "ok": arb_validation["complete"],
@@ -1543,6 +2084,7 @@ def run_dual_pre_mr_review(
         "blocking_count": len(blocking),
         "advisory_count": len(advisory),
         "filtered_out_count": len(filtered_out),
+        "unresolved_high_severity_count": len(unresolved_high_severity),
     }
     (pre_mr_dir / "arbiter.json").write_text(
         json.dumps(
@@ -1553,6 +2095,7 @@ def run_dual_pre_mr_review(
                 "blocking": blocking,
                 "advisory": advisory,
                 "filtered_out": filtered_out,
+                "unresolved_high_severity": unresolved_high_severity,
                 "payload": arb_payload,
             },
             ensure_ascii=False,
@@ -1570,6 +2113,7 @@ def run_dual_pre_mr_review(
         blocking=blocking,
         advisory=advisory,
         filtered_out=filtered_out,
+        unresolved_high_severity=unresolved_high_severity,
         a_count=a_count,
         b_count=b_count,
         require_real_chain=require_real_chain,
@@ -1584,4 +2128,7 @@ def run_dual_pre_mr_review(
         "blocking": blocking,
         "advisory": advisory,
         "filtered_out": filtered_out,
+        "unresolved_high_severity": unresolved_high_severity,
+        "unresolved_high_severity_count": len(unresolved_high_severity),
+        "auto_repair_allowed": len(unresolved_high_severity) == 0,
     }

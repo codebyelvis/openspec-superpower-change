@@ -104,14 +104,18 @@ class PreMrReviewUnitTests(unittest.TestCase):
             self.assertEqual(files, ["docs/notes.md", "src/New.java", "src/OrderGateway.java"])
 
         use_dual, _ = pre_mr.should_use_dual_pre_mr("auto", ["docs/a.md", "tests/test_a.py"])
+        self.assertTrue(use_dual)
+        use_dual, _ = pre_mr.should_use_dual_pre_mr("auto", ["docs/a.md", "README.md"])
         self.assertFalse(use_dual)
         use_dual, _ = pre_mr.should_use_dual_pre_mr("auto", ["src/OrderGateway.java"])
         self.assertTrue(use_dual)
         use_dual, _ = pre_mr.should_use_dual_pre_mr("dual", ["docs/a.md"])
         self.assertTrue(use_dual)
         use_dual, _ = pre_mr.should_use_dual_pre_mr("single", ["src/OrderGateway.java"])
+        self.assertTrue(use_dual)
+        use_dual, _ = pre_mr.should_use_dual_pre_mr("single", ["README.md"])
         self.assertFalse(use_dual)
-        use_dual, _ = pre_mr.should_use_dual_pre_mr("", ["src/OrderGateway.java"])
+        use_dual, _ = pre_mr.should_use_dual_pre_mr("", ["README.md"])
         self.assertFalse(use_dual)
 
     def test_repo_context_discovery_collects_instructions_and_spec_docs(self) -> None:
@@ -438,8 +442,7 @@ class PreMrReviewUnitTests(unittest.TestCase):
         self.assertIn("PRE_MR_SRC = SCRIPTS_DIR / \"pre_mr_review.py\"", src_text)
         self.assertIn("PLUG_DIR / \"pre_mr_review.py\"", src_text)
         self.assertIn("\"timeout\": 60", src_text)
-        self.assertIn("review_wait_buffer = 2400", src_text)
-        self.assertIn("960 if review_profile == \"pre-mr\" else 360", src_text)
+        self.assertIn("review_wait_buffer = 2400 if review_profile == \"pre-mr\" else 360", src_text)
 
     def test_gov_runner_single_pass_exit0_json_429_fallback_and_supplement_sticky_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -842,7 +845,22 @@ class PreMrReviewUnitTests(unittest.TestCase):
             b_calls = [c for c in guard_calls if "role=reviewer_b" in c["head"]]
             self.assertEqual(len(b_calls), 1, f"guard denial must not fallback: {b_calls}")
 
-            # 3) pre_mr_mode=single records role_models.single with fallback telemetry
+            # 3) pre_mr_mode=single on non-high-risk docs repo records role_models.single with fallback telemetry
+            single_repo = tmp_p / "single-repo"
+            single_repo.mkdir()
+            def _sgit(*a: str) -> None:
+                subprocess.run(["git", "-C", str(single_repo), *a], check=True, capture_output=True)
+            _sgit("init", "-q")
+            _sgit("config", "user.email", "dev@example.com")
+            _sgit("config", "user.name", "dev")
+            (single_repo / "README.md").write_text("base\n", encoding="utf-8")
+            _sgit("add", "README.md")
+            _sgit("commit", "-qm", "chore(init): base\n\n- initialize readme")
+            _sgit("branch", "-M", "main")
+            _sgit("checkout", "-qb", "feat/doc-only")
+            (single_repo / "README.md").write_text("updated\n", encoding="utf-8")
+            _sgit("add", "README.md")
+            _sgit("commit", "-qm", "docs(readme): update readme\n\n- clarify documentation")
             ev3 = tmp_p / "ev3"
             b3 = tmp_p / "b3.json"
             b3_data = json.loads(b1.read_text(encoding="utf-8"))
@@ -850,6 +868,8 @@ class PreMrReviewUnitTests(unittest.TestCase):
                 {
                     "batch_id": "b-hetero-single",
                     "pre_mr_mode": "single",
+                    "base_ref": "main",
+                    "verify_cwd": str(single_repo),
                     "ledger_dir": str(tmp_p / "l3"),
                     "evidence_dir": str(ev3),
                     "pi_prompt": "profile=pre-mr single {RAW} {CWD}",
@@ -859,14 +879,14 @@ class PreMrReviewUnitTests(unittest.TestCase):
             env["TEST_MODE"] = "single_fb"
             env["AGENT_AUTOLOOP_RUN"] = "913"
             subprocess.run(
-                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b3), "--folder", "913-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b3), "--folder", "913-1", "--session", "s1", "--resume", "", "--cwd", str(single_repo)],
                 env=env,
                 check=True,
                 capture_output=True,
                 text=True,
             )
             rc3 = json.loads((ev3 / "run-913" / "receipt.json").read_text(encoding="utf-8"))
-            self.assertEqual(rc3["verdict"], "PASS")
+            self.assertEqual(rc3["verdict"], "PASS", f"rc3={rc3}")
             self.assertEqual(
                 rc3["pre_mr_execution"]["role_models"],
                 {"single": {"configured": "gemini-4-neon-xhigh", "effective": "claude-sonnet-5-5-high", "fallback_used": True}},
