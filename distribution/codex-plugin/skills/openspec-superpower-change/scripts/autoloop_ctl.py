@@ -1498,6 +1498,7 @@ def ensure_installed() -> dict:
             "when": {"source": "local", "types": ["gov.verify.*"]},
             "to": "gov-pi",
             "cwd": str(STATE_ROOT),
+            "parallel": 1,
             "prompt": "受控日常验收批次；gov_runner.py 严格按 context.json subject 对应的隔离批次合同执行。",
         }
         if rules.get("agents", {}).get("gov-pi") != desired_agent:

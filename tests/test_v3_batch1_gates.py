@@ -153,6 +153,10 @@ class V3Batch1RuntimeIsolationTests(unittest.TestCase):
             self.assertFalse(res["service_restarted"])
             self.assertFalse(res["daemon_available"])
             self.assertTrue((fake_home / "plugins" / "govpi" / "gov_runner.py").is_file())
+            written_rules = json.loads((fake_home / "rules.json").read_text(encoding="utf-8"))
+            gov_rules = [r for r in written_rules.get("rules", []) if r.get("name") == "受控日常验收闭环"]
+            self.assertEqual(len(gov_rules), 1)
+            self.assertEqual(gov_rules[0].get("parallel"), 1)
             mock_run.assert_not_called()
 
     def test_cmd_run_blocks_when_isolated_daemon_unavailable(self) -> None:

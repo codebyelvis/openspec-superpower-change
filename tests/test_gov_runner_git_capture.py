@@ -1497,5 +1497,89 @@ class GovRunnerGitCaptureTests(unittest.TestCase):
         self.assertLess(cold_pos, resume_pos)
 
 
+class GovRunnerResolveBatchFileTests(unittest.TestCase):
+    def _make_args(self, batches_dir: Path, ctx_path: Path):
+        import argparse
+
+        return argparse.Namespace(batch="", batches_dir=str(batches_dir), context_file=str(ctx_path))
+
+    def test_resolve_batch_file_single_event_passes(self) -> None:
+        runner = _load_module("gov_runner_rbf_single", ROOT / "scripts/gov_runner.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            batches_dir = tmp_p / "batches"
+            batches_dir.mkdir()
+            batch_id = "al-20261222-145728-215727"
+            expected = batches_dir / f"{batch_id}.json"
+            expected.write_text("{}", encoding="utf-8")
+            ctx_path = tmp_p / "context.json"
+            ctx_path.write_text(json.dumps({"events": [{"subject": batch_id}]}), encoding="utf-8")
+            resolved = runner.resolve_batch_file(self._make_args(batches_dir, ctx_path))
+            self.assertEqual(resolved, expected.resolve())
+
+    def test_resolve_batch_file_multiple_events_same_subject_passes(self) -> None:
+        runner = _load_module("gov_runner_rbf_same", ROOT / "scripts/gov_runner.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            batches_dir = tmp_p / "batches"
+            batches_dir.mkdir()
+            batch_id = "al-20261222-145728-215727"
+            expected = batches_dir / f"{batch_id}.json"
+            expected.write_text("{}", encoding="utf-8")
+            ctx_path = tmp_p / "context.json"
+            ctx_path.write_text(
+                json.dumps(
+                    {
+                        "events": [
+                            {"subject": ""},
+                            {"subject": None},
+                            {"subject": "   "},
+                            {"subject": batch_id},
+                            {"subject": batch_id},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            resolved = runner.resolve_batch_file(self._make_args(batches_dir, ctx_path))
+            self.assertEqual(resolved, expected.resolve())
+
+    def test_resolve_batch_file_multiple_distinct_subjects_fails_closed(self) -> None:
+        runner = _load_module("gov_runner_rbf_merged", ROOT / "scripts/gov_runner.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            batches_dir = tmp_p / "batches"
+            batches_dir.mkdir()
+            first = "al-20261222-145728-215727"
+            second = "al-20261222-150128-71ced6"
+            for bid in (first, second):
+                (batches_dir / f"{bid}.json").write_text("{}", encoding="utf-8")
+            ctx_path = tmp_p / "context.json"
+            ctx_path.write_text(
+                json.dumps({"events": [{"subject": first}, {"subject": second}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit) as ctx:
+                runner.resolve_batch_file(self._make_args(batches_dir, ctx_path))
+            msg = str(ctx.exception)
+            self.assertIn("BLOCKED", msg)
+            self.assertIn(first, msg)
+            self.assertIn(second, msg)
+            self.assertIn("rules.json", msg)
+            self.assertIn("parallel", msg)
+
+    def test_resolve_batch_file_empty_events_fails_closed(self) -> None:
+        runner = _load_module("gov_runner_rbf_empty", ROOT / "scripts/gov_runner.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            batches_dir = tmp_p / "batches"
+            batches_dir.mkdir()
+            ctx_path = tmp_p / "context.json"
+            ctx_path.write_text(json.dumps({"events": []}), encoding="utf-8")
+            with self.assertRaises(SystemExit) as ctx:
+                runner.resolve_batch_file(self._make_args(batches_dir, ctx_path))
+            self.assertIn("invalid or empty batch subject", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

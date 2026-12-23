@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Author: elvis. Governed host-side runner for agent-autoloop (openspec-superpower-change).
 # Enforces:
-#   1. Per-event batch isolation via AGENT_AUTOLOOP_CONTEXT `events[-1].subject` -> `<batches_dir>/<subject>.json`
+#   1. Per-event batch isolation via AGENT_AUTOLOOP_CONTEXT deduplicated non-empty `events[*].subject` ->
+#      `<batches_dir>/<subject>.json`; fails closed if multiple distinct subjects are merged
 #      (backward-compatible with `--batch <file>`).
 #   2. Persistent attempt/session ledger checked before any CLI launch:
 #      a) second turn in same run-attempt (worker triedFresh) or resume mismatch (settleSession) -> report-abort.md, exit 0;
@@ -470,7 +471,22 @@ def resolve_batch_file(a) -> Path:
         raise SystemExit(f"BLOCKED: context.json missing at {ctx_path}")
     ctx = json.loads(ctx_path.read_text(encoding="utf-8"))
     events = ctx.get("events") or []
-    subject = (events[-1].get("subject") if events else "") or ""
+    distinct_subjects: list[str] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        raw_subj = ev.get("subject")
+        subj = raw_subj if isinstance(raw_subj, str) else ""
+        if subj.strip() and subj not in distinct_subjects:
+            distinct_subjects.append(subj)
+    if len(distinct_subjects) > 1:
+        merged = ", ".join(distinct_subjects)
+        raise SystemExit(
+            f"BLOCKED: multiple distinct batch subjects merged in context.json ({merged}); "
+            "refusing to silently execute only events[-1] — check rules.json `parallel` configuration "
+            '(set "parallel": 1 on the rule for per-subject lane isolation)'
+        )
+    subject = distinct_subjects[0] if distinct_subjects else ""
     if not SAFE_BATCH_ID.match(subject):
         raise SystemExit(f"BLOCKED: invalid or empty batch subject {subject!r} in context.json")
     batch_file = (Path(a.batches_dir) / f"{subject}.json").resolve()
