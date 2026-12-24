@@ -101,7 +101,7 @@ class PreMrReviewUnitTests(unittest.TestCase):
                 encoding="utf-8",
             )
             files = pre_mr.parse_changed_files_manifest(cf)
-            self.assertEqual(files, ["docs/notes.md", "src/New.java", "src/OrderGateway.java"])
+            self.assertEqual(files, ["docs/notes.md", "src/New.java", "src/Old.java", "src/OrderGateway.java"])
 
         use_dual, _ = pre_mr.should_use_dual_pre_mr("auto", ["docs/a.md", "tests/test_a.py"])
         self.assertTrue(use_dual)
@@ -820,9 +820,12 @@ class PreMrReviewUnitTests(unittest.TestCase):
             rc1 = json.loads((ev1 / "run-911" / "receipt.json").read_text(encoding="utf-8"))
             self.assertEqual(rc1["verdict"], "PASS")
             rm = rc1["pre_mr_execution"]["role_models"]
-            self.assertEqual(rm["reviewer_a"], {"configured": "gemini-4-neon-high", "effective": "gemini-4-neon-high", "fallback_used": False})
-            self.assertEqual(rm["reviewer_b"], {"configured": "claude-sonnet-5-5-high", "effective": "gemini-4-neon-xhigh", "fallback_used": True})
-            self.assertEqual(rm["arbiter"], {"configured": "gemini-4-neon-xhigh", "effective": "gemini-4-neon-xhigh", "fallback_used": False})
+            self.assertEqual({k: rm["reviewer_a"][k] for k in ("configured", "effective", "fallback_used")}, {"configured": "gemini-4-neon-high", "effective": "gemini-4-neon-high", "fallback_used": False})
+            self.assertEqual({k: rm["reviewer_b"][k] for k in ("configured", "effective", "fallback_used")}, {"configured": "claude-sonnet-5-5-high", "effective": "gemini-4-neon-xhigh", "fallback_used": True})
+            self.assertEqual({k: rm["arbiter"][k] for k in ("configured", "effective", "fallback_used")}, {"configured": "gemini-4-neon-xhigh", "effective": "gemini-4-neon-xhigh", "fallback_used": False})
+            self.assertTrue(rc1["pre_mr_execution"]["dual_blind_sessions"])
+            self.assertFalse(rc1["pre_mr_execution"]["dual_model_coverage"])
+            self.assertGreaterEqual(len(rm["reviewer_b"]["attempts"]), 2)
 
             # 2) Guard denial must fail closed without attempting fallback
             call_log.write_text("", encoding="utf-8")
@@ -887,10 +890,12 @@ class PreMrReviewUnitTests(unittest.TestCase):
             )
             rc3 = json.loads((ev3 / "run-913" / "receipt.json").read_text(encoding="utf-8"))
             self.assertEqual(rc3["verdict"], "PASS", f"rc3={rc3}")
+            single_rm = rc3["pre_mr_execution"]["role_models"]["single"]
             self.assertEqual(
-                rc3["pre_mr_execution"]["role_models"],
-                {"single": {"configured": "gemini-4-neon-xhigh", "effective": "claude-sonnet-5-5-high", "fallback_used": True}},
+                {k: single_rm[k] for k in ("configured", "effective", "fallback_used")},
+                {"configured": "gemini-4-neon-xhigh", "effective": "claude-sonnet-5-5-high", "fallback_used": True},
             )
+            self.assertEqual(len(single_rm["attempts"]), 2)
 
             # 4) Cross-family-first fallback: claude-opus-5-5 skips same-family claude-sonnet-5-5 and picks gemini-4-neon-xhigh
             chosen = gov_runner._select_dedup_fallback_cmd(

@@ -15,13 +15,35 @@ Architecture:
 from __future__ import annotations
 
 import concurrent.futures
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
+
+_RISK_CLASSIFIER_MOD: Any | None = None
+
+
+def _load_risk_classifier():
+    """Load sibling scripts/risk_classifier.py directly via Path(__file__) without external sys.path."""
+    global _RISK_CLASSIFIER_MOD
+    if _RISK_CLASSIFIER_MOD is not None:
+        return _RISK_CLASSIFIER_MOD
+    cand = Path(__file__).resolve().parent / "risk_classifier.py"
+    if not cand.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("autoloop_risk_classifier", cand)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    _RISK_CLASSIFIER_MOD = mod
+    return mod
 
 NON_BUSINESS_SEGMENTS = frozenset({"docs", "doc"})
 GOVERNANCE_BASENAMES = frozenset({"skill.md", "agents.md", "gemini.md", "claude.md"})
@@ -257,6 +279,9 @@ def parse_changed_files_manifest(changed_txt: Path) -> list[str]:
     """Extract sorted unique repository-relative changed file paths from git.changed_files.txt."""
     if not changed_txt.is_file():
         return []
+    rc_mod = _load_risk_classifier()
+    if rc_mod is not None:
+        return rc_mod.parse_changed_files(changed_txt)
     files: set[str] = set()
     for raw_line in changed_txt.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw_line.strip()
@@ -264,7 +289,10 @@ def parse_changed_files_manifest(changed_txt: Path) -> list[str]:
             continue
         parts = raw_line.split("\t")
         if len(parts) >= 3 and parts[0].strip().startswith(("R", "C")):
+            src = parts[1].strip().replace("\\", "/")
             dest = parts[2].strip().replace("\\", "/")
+            if src:
+                files.add(src)
             if dest:
                 files.add(dest)
         elif len(parts) >= 2:
@@ -280,6 +308,9 @@ def parse_changed_files_manifest(changed_txt: Path) -> list[str]:
 
 def _is_trivial_prose_doc(rel_path: str) -> bool:
     """Strict positive allowlist for Tier 0 single-pass prose-only documentation files."""
+    rc_mod = _load_risk_classifier()
+    if rc_mod is not None:
+        return bool(rel_path and rc_mod.classify_path(rel_path).category == "trivial_prose")
     norm = rel_path.replace("\\", "/").lstrip("./")
     if not norm:
         return False
@@ -312,6 +343,9 @@ def _is_test_or_fixture_path(norm: str) -> bool:
 
 def is_mandatory_high_risk_change(changed_files: list[str], diff_text: str = "") -> tuple[bool, list[str]]:
     """Return (is_high_risk, reasons) for files/diffs that MUST stay in dual-blind review."""
+    rc_mod = _load_risk_classifier()
+    if rc_mod is not None:
+        return rc_mod.evaluate_pre_mr_high_risk(changed_files, diff_text=diff_text)
     reasons: list[str] = []
     seen: set[str] = set()
     for raw_path in changed_files:
@@ -1270,7 +1304,7 @@ def build_blind_reviewer_prompt(
         scope_update_note=scope_update_note,
     )
     return f"""你是本地 MR 提交前独立盲审员（role={role}，profile=pre-mr-dual，batch={batch_id}）。
-严禁尝试任何写操作；仅使用只读文件读取工具（`read_file`）。你正在与另一路独立盲审员完全隔离并行运行，不要假设或依赖另一路的结果。
+严禁尝试任何写操作；仅使用只读文件读取工具（`{{READ_TOOL}}`）。你正在与另一路独立盲审员完全隔离并行运行，不要假设或依赖另一路的结果。
 
 ## 固定审核基线与权威清单
 - 项目根目录：`{work_cwd}`
@@ -1312,7 +1346,7 @@ def build_blind_reviewer_prompt(
    - `likelihood`：`high`（常规路径高发）| `medium`（依赖特定部署/数据库/常见并发）| `low`（少见时序）| `very_low`（极低概率/多重巧合/非标准定制部署）；
    - `recommended_action`：`fix_now`（真问题建议立即修复）| `confirm_product`（涉及产品/业务口径取舍需人工确认）| `defer_with_note`（极低频且修补冗余度高，建议暂缓并留档）| `accept_as_is`（沿用既有设计/现状，明确不改并留档）；
    - `triage_reason`：一句话说明实际发生概率与工程收益/改造成本判断。
-6. **只读效率与硬轮次预算（极其重要）**：当前仅开放 `read_file`（禁止尝试 shell/grep/mcp）。请先用单轮并行 `read_file` 读完补丁、`consumer_refs_manifest.json`、猎杀清单和直接相关的规范文档；**总 `read_file` 次数严格控制在 `<= 25` 次（`<= 4` 轮并行读取）**，绝不盲猜仓库内无关文件路径，读完关键证据后立即输出最终 JSON。
+6. **只读效率与硬轮次预算（极其重要）**：当前仅开放 `{{READ_TOOL}}`（禁止尝试 shell/grep/mcp）。请先用单轮并行 `{{READ_TOOL}}` 读完补丁、`consumer_refs_manifest.json`、猎杀清单和直接相关的规范文档；**总 `{{READ_TOOL}}` 次数严格控制在 `<= 25` 次（`<= 4` 轮并行读取）**，绝不盲猜仓库内无关文件路径，读完关键证据后立即输出最终 JSON。
 
 ## 输出格式（严格只输出一个 JSON 代码块，禁止额外正文，豁免首行模型声明）
 ```json
@@ -1428,7 +1462,7 @@ def build_arbiter_prompt(
         ).format(raw=raw)
         real_chain_json = ',\n  "real_chain_evidence": {"status": "VERIFIED", "summary": "具体实测命令/数据源/结果摘要"}'
     return f"""你是中立对抗裁决员（role=arbiter，profile=pre-mr-dual，batch={batch_id}）。
-严禁尝试任何写操作；仅使用只读文件读取工具（`read_file`）。你现在收到两路独立盲审员（Reviewer A / Reviewer B）的完整结果，请回到固定 diff、真实源码与仓库规范事实源做**对抗证伪、根因聚合与盲点补漏**。
+严禁尝试任何写操作；仅使用只读文件读取工具（`{{READ_TOOL}}`）。你现在收到两路独立盲审员（Reviewer A / Reviewer B）的完整结果，请回到固定 diff、真实源码与仓库规范事实源做**对抗证伪、根因聚合与盲点补漏**。
 
 ## 固定审核基线与材料
 - 项目根目录：`{work_cwd}`
@@ -1458,7 +1492,7 @@ def build_arbiter_prompt(
 ```
 
 ## 对抗裁决规则（兼顾高召回与低误报）
-1. **逐条对抗证伪（Precision Guard）**：对 A 和 B 的每一条候选，亲自用 `read_file` 核实真实代码行、调用链与 target 基线行为，**主动尝试反驳它**：
+1. **逐条对抗证伪（Precision Guard）**：对 A 和 B 的每一条候选，亲自用 `{{READ_TOOL}}` 核实真实代码行、调用链与 target 基线行为，**主动尝试反驳它**：
    - 若为 target 原有旧问题、代码误读、不可达路径、无依据的过度防御臆测、或命名/格式偏好 → 必须标记 `rejected` 并写清证伪依据。
 2. **共同根因聚合（Deduplication）**：A 和 B 报出同一根因或同一系统性修复可一起消除的多个症状时，合并为 1 条 `findings`，两路对应候选都标记 `incorporated` 并指向同一 `final_index`。
 3. **盲点补漏（Recall Guard）**：若你在交叉核对 A/B 与仓库规范真源时，发现两路都遗漏的、在 changed hunk 内严格可证的实质缺陷（含默认假设缩窄用户硬约束或未经确认的越权修改），可直接加入 `findings`（标注 `source: "arbiter_blind_spot"`）。
@@ -1468,7 +1502,7 @@ def build_arbiter_prompt(
    - 对每条保留的 `findings` 必须独立核定 `introduced_by_mr`（`new|existing_new_path|incomplete_fix`）、`likelihood`（`high|medium|low|very_low`）、`recommended_action`（`fix_now|confirm_product|defer_with_note|accept_as_is`）与 `triage_reason`：
      - 凡属 `P0/P1` 真缺陷（安全、越权、数据损坏、迁移失败、核心契约破坏）或 `P2` 中常规高/中概率缺陷 → 标 `fix_now`（若涉及产品既定规则冲突则标 `confirm_product`）；
      - 凡属逻辑上虽成立、但仅在极端并发巧合/非标准定制部署/多重故障叠加下才触发的 `P2`，且硬修只会堆砌冗余防御代码或跨界修改无关契约 → **不要把 `likelihood` 夸大为 `high/medium`，也不要强行标 `fix_now`**，如实标 `likelihood: "low"` 或 `"very_low"` 及 `recommended_action: "defer_with_note"` 或 `"accept_as_is"`，让开发者获得完整风险清单与留档依据而不陷入无休止返修。
-6. **只读效率与硬轮次预算**：当前仅开放 `read_file`；优先借助 `consumer_refs_manifest.json` 并在单轮内并行批量 `read_file` 核实候选锚点行与直接相关规范（**总 `read_file` 次数控制在 `<= 15` 次 / `<= 3` 轮**），读完即收敛输出 JSON。{real_chain_block}
+6. **只读效率与硬轮次预算**：当前仅开放 `{{READ_TOOL}}`；优先借助 `consumer_refs_manifest.json` 并在单轮内并行批量 `{{READ_TOOL}}` 核实候选锚点行与直接相关规范（**总 `{{READ_TOOL}}` 次数控制在 `<= 15` 次 / `<= 3` 轮**），读完即收敛输出 JSON。{real_chain_block}
 
 ## 输出格式（严格只输出一个 JSON 代码块，禁止额外正文，豁免首行模型声明）
 ```json

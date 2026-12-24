@@ -139,9 +139,43 @@ MODEL_FALLBACK_ERR_RE = re.compile(
     re.IGNORECASE,
 )
 GUARD_DENY_ERR_RE = re.compile(
-    r"(readonly-review-guard|readonly-review allowlist|in readonly review|BLOCKED \(agy-readonly-review\))",
+    r"(readonly-review-guard|readonly-review allowlist|in readonly review|BLOCKED \(agy-readonly-review\)"
+    r"|pi-readonly-guard|BLOCKED \(pi-readonly-guard\))",
     re.IGNORECASE,
 )
+PERMISSION_DENY_ERR_RE = re.compile(
+    r"(permission\s+denied|\bEACCES\b|\bEPERM\b|access\s+denied|authentication\s+required"
+    r"|\bunauthorized\b|\bhttp(?:/[0-9.]+)?\s+401\b|\bstatus(?:\s+code)?[:=\s]+401\b|\b401\s+unauthorized\b|\b403\b\s+forbidden)",
+    re.IGNORECASE,
+)
+CONTEXT_OVERFLOW_ERR_RE = re.compile(
+    r"(context[_\s-]length(?:[_\s-]exceeded)?|maximum\s+context|prompt\s+is\s+too\s+long|too\s+many\s+tokens"
+    r"|token\s+limit|input\s+too\s+large|exceeds\s+(?:the\s+)?(?:max(?:imum)?\s+)?context|context_overflow)",
+    re.IGNORECASE,
+)
+NON_FALLBACK_ERROR_CLASSES = frozenset(
+    {"guard_denied", "permission_denied", "context_overflow", "parse_error", "incomplete_evidence"}
+)
+DEFAULT_PI_TIMEOUT_SEC = 900
+DEFAULT_MAX_PI_PROMPT_BYTES = 1_500_000
+_RISK_CLASSIFIER_MOD = None
+
+
+def _load_risk_classifier():
+    global _RISK_CLASSIFIER_MOD
+    if _RISK_CLASSIFIER_MOD is not None:
+        return _RISK_CLASSIFIER_MOD
+    cand = Path(__file__).resolve().parent / "risk_classifier.py"
+    if not cand.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("autoloop_risk_classifier", cand)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    _RISK_CLASSIFIER_MOD = mod
+    return mod
 HOLLOW_VERIFY_CMD_RE = re.compile(r"^\s*(?:true|:|(?:echo|printf)\b[^|&;]*)\s*$")
 MOCK_ONLY_CMD_RE = re.compile(
     r"(?:(?:-k|--filter)\s+['\"]?mock\b|-Dtest=[^\s]*Mock[^\s]*|--mock\b|\bmock_only\b)",
@@ -243,13 +277,17 @@ def _classify_verify_failure(v_code: int, timed_out: bool, combined_output: str)
 def _detect_escalated_paths_from_changed_file(changed_txt: Path) -> list[str]:
     if not changed_txt.is_file():
         return []
+    rc_mod = _load_risk_classifier()
+    if rc_mod is not None:
+        files = rc_mod.parse_changed_files(changed_txt)
+        return rc_mod.detect_fast_escalated_paths(files)
     matched: list[str] = []
     for raw_line in changed_txt.read_text(encoding="utf-8", errors="replace").splitlines():
         parts = raw_line.split("\t")
         candidates = parts[1:] if len(parts) > 1 else parts
         for raw_rel in candidates:
             rel = raw_rel.strip()
-            if not rel or ("/" not in rel and rel.lower().endswith(".md")):
+            if not rel:
                 continue
             norm_rel = rel.replace("\\", "/")
             segs = [s.lower() for s in norm_rel.split("/") if s]
@@ -268,10 +306,18 @@ def _detect_escalated_paths_from_changed_file(changed_txt: Path) -> list[str]:
 
 
 def _detect_escalated_paths_from_diff(raw: Path) -> list[str]:
-    """Detect high-risk business paths via diff content signals (SQL, tx isolation, idempotency keys)."""
+    """Detect high-risk business paths via diff content signals (SQL, tx isolation, idempotency, assertion weakening)."""
+    patch_paths = [raw / fname for fname in ("git.diff.patch", "git.working_diff.patch", "git.branch_diff.patch")]
+    rc_mod = _load_risk_classifier()
+    if rc_mod is not None:
+        sig = rc_mod.parse_diff_signals(patch_paths)
+        return sorted(
+            set(sig.high_risk_signal_files)
+            | set(sig.assertion_weakening_files)
+            | set(sig.renamed_protected_files)
+        )
     matched: set[str] = set()
-    for fname in ("git.diff.patch", "git.working_diff.patch", "git.branch_diff.patch"):
-        pf = raw / fname
+    for pf in patch_paths:
         if not pf.is_file():
             continue
         cur_file = ""
@@ -287,7 +333,7 @@ def _detect_escalated_paths_from_diff(raw: Path) -> list[str]:
                     and not any(s in NON_BUSINESS_SEGMENTS for s in segs)
                 )
                 continue
-            if not cur_is_business or not line.startswith("+") or line.startswith("+++"):
+            if not cur_is_business or line.startswith(("+++", "---")) or not line.startswith(("+", "-")):
                 continue
             if HIGH_RISK_DIFF_SIGNAL_RE.search(line[1:]):
                 matched.add(cur_file)
@@ -337,11 +383,76 @@ def _path_glob_match(path: str, pattern: str) -> bool:
     return re.fullmatch("".join(parts), path) is not None
 
 
-def _extract_model_arg(cmd: list[str]) -> str:
-    for idx in range(len(cmd) - 1):
-        if cmd[idx] == "--model":
-            return cmd[idx + 1]
+def _extract_flag_arg(cmd: list[str], flag: str) -> str:
+    for idx in range(len(cmd)):
+        tok = str(cmd[idx])
+        if tok == flag and idx + 1 < len(cmd):
+            return str(cmd[idx + 1])
+        if tok.startswith(f"{flag}="):
+            return tok.split("=", 1)[1]
     return ""
+
+
+def _extract_model_arg(cmd: list[str]) -> str:
+    return _extract_flag_arg(cmd, "--model")
+
+
+def _infer_cmd_driver(cmd: list[str], default_driver: str = "agy") -> str:
+    if not cmd:
+        return default_driver
+    exe_base = Path(str(cmd[0])).name.lower()
+    if exe_base == "pi" or "--provider" in cmd or (
+        "--mode" in cmd and _extract_flag_arg(cmd, "--mode").lower() == "json"
+    ):
+        return "pi"
+    if "agy" in exe_base or "--output-format" in cmd or "--disable-slash-commands" in cmd:
+        return "agy"
+    return default_driver
+
+
+def _extract_cmd_spec(cmd: list[str], default_driver: str = "agy") -> dict[str, str]:
+    driver = _infer_cmd_driver(cmd, default_driver=default_driver)
+    raw_model = _extract_model_arg(cmd).strip()
+    if driver == "pi":
+        provider = _extract_flag_arg(cmd, "--provider").strip().lower() or "pi"
+        effort = _extract_flag_arg(cmd, "--thinking").strip().lower()
+        model = raw_model
+    else:
+        provider = "antigravity"
+        explicit_eff = _extract_flag_arg(cmd, "--effort").strip().lower()
+        low_m = raw_model.lower()
+        embedded_eff = ""
+        model = raw_model
+        for sfx in ("xhigh", "high", "medium", "low", "max"):
+            if low_m.endswith(f"-{sfx}"):
+                embedded_eff = sfx
+                model = raw_model[: -(len(sfx) + 1)]
+                break
+        effort = explicit_eff or embedded_eff
+    return {
+        "driver": driver,
+        "provider": provider,
+        "model": model,
+        "effort": effort,
+        "raw_model_arg": raw_model,
+    }
+
+
+def _spec_identity_tuple(spec: dict[str, str]) -> tuple[str, str, str, str]:
+    return (
+        (spec.get("driver") or "").lower(),
+        (spec.get("provider") or "").lower(),
+        (spec.get("model") or "").lower(),
+        (spec.get("effort") or "").lower(),
+    )
+
+
+def _is_same_invocation_config(cmd_a: list[str], cmd_b: list[str], default_driver: str = "agy") -> bool:
+    spec_a = _extract_cmd_spec(cmd_a, default_driver=default_driver)
+    spec_b = _extract_cmd_spec(cmd_b, default_driver=default_driver)
+    if not spec_a["model"] or not spec_b["model"]:
+        return False
+    return _spec_identity_tuple(spec_a) == _spec_identity_tuple(spec_b)
 
 
 def _model_family(model_id: str) -> str:
@@ -350,7 +461,7 @@ def _model_family(model_id: str) -> str:
         return ""
     if any(tok in low for tok in ("claude", "opus", "sonnet", "haiku")):
         return "claude"
-    if any(tok in low for tok in ("gemini", "neon", "carbon", "hydrogen")):
+    if any(tok in low for tok in ("gemini", "neon", "carbon", "hydrogen", "helium")):
         return "gemini"
     if any(tok in low for tok in ("gpt", "codex")) or re.match(r"^o[134](?:\b|-)", low):
         return "openai"
@@ -359,30 +470,120 @@ def _model_family(model_id: str) -> str:
     return low.split("-", 1)[0]
 
 
+def _is_same_model_family(spec_a: dict[str, str], spec_b: dict[str, str]) -> bool:
+    fam_a = _model_family(spec_a.get("model") or "")
+    fam_b = _model_family(spec_b.get("model") or "")
+    return bool(fam_a and fam_b and fam_a == fam_b)
+
+
 def _select_dedup_fallback_cmd(
     base_cmd: list[str],
     candidates: list[list[str] | None],
+    default_driver: str = "agy",
 ) -> list[str] | None:
-    """Return the first fallback command whose --model differs from base_cmd, preferring cross-family first."""
-    base_model = _extract_model_arg(base_cmd).lower()
-    base_fam = _model_family(base_model)
-    seen: set[str] = {base_model} if base_model else set()
-    unique_cands: list[tuple[str, list[str]]] = []
+    """Return the first fallback command whose 4-tuple (driver, provider, model, effort) differs from base_cmd, preferring cross-family first."""
+    base_spec = _extract_cmd_spec(base_cmd, default_driver=default_driver)
+    base_id = _spec_identity_tuple(base_spec)
+    base_fam = _model_family(base_spec["model"])
+    seen: set[tuple[str, str, str, str]] = {base_id} if base_spec["model"] else set()
+    unique_cands: list[tuple[dict[str, str], list[str]]] = []
     for cand in candidates:
         if not isinstance(cand, list) or not cand:
             continue
-        cand_model = _extract_model_arg(cand).lower()
-        if not cand_model or cand_model in seen:
+        cand_spec = _extract_cmd_spec(cand, default_driver=default_driver)
+        cand_id = _spec_identity_tuple(cand_spec)
+        if not cand_spec["model"] or cand_id in seen:
             continue
-        seen.add(cand_model)
-        unique_cands.append((cand_model, list(cand)))
+        seen.add(cand_id)
+        unique_cands.append((cand_spec, list(cand)))
     if not unique_cands:
         return None
     if base_fam:
-        for cand_model, cand_cmd in unique_cands:
-            if _model_family(cand_model) != base_fam:
+        for cand_spec, cand_cmd in unique_cands:
+            if _model_family(cand_spec["model"]) != base_fam:
                 return cand_cmd
     return unique_cands[0][1]
+
+
+def _render_driver_prompt(prompt_text: str, driver: str) -> str:
+    tool_name = "read" if driver == "pi" else "read_file"
+    return (prompt_text or "").replace("{READ_TOOL}", tool_name)
+
+
+def _driver_to_product(driver: str) -> str:
+    return "pi" if driver == "pi" else "antigravity-cli"
+
+
+def _scan_pi_events_for_guard_denial(events: list[dict]) -> str:
+    """Inspect every Pi JSONL toolResult / tool_execution_end / tool_result event for L0 guard denials."""
+    def _extract_texts(obj) -> list[str]:
+        out: list[str] = []
+        if isinstance(obj, str):
+            out.append(obj)
+        elif isinstance(obj, list):
+            for item in obj:
+                out.extend(_extract_texts(item))
+        elif isinstance(obj, dict):
+            for k in ("text", "reason", "error", "errorMessage", "content", "result", "details", "message"):
+                if k in obj and obj[k] is not None:
+                    out.extend(_extract_texts(obj[k]))
+        return out
+
+    for ev_obj in events:
+        if not isinstance(ev_obj, dict):
+            continue
+        ev_type = str(ev_obj.get("type") or "")
+        msg = ev_obj.get("message") if isinstance(ev_obj.get("message"), dict) else {}
+        msg_role = str(msg.get("role") or "")
+        if ev_type in ("tool_execution_end", "tool_result", "tool_call_error") or msg_role in ("toolResult", "tool"):
+            # Only treat error tool events as L0 guard denials; normal `read` file contents (isError: false)
+            # may legitimately contain strings like `pi-readonly-guard` (e.g. when reviewing this repo itself).
+            is_tool_err = (
+                ev_type == "tool_call_error"
+                or ev_obj.get("isError") is True
+                or msg.get("isError") is True
+            )
+            if not is_tool_err:
+                continue
+            for txt in _extract_texts(ev_obj):
+                if GUARD_DENY_ERR_RE.search(txt):
+                    return txt[:300]
+        elif ev_type == "message_end" and msg_role == "assistant":
+            err_m = str(msg.get("errorMessage") or "")
+            if err_m and GUARD_DENY_ERR_RE.search(err_m):
+                return err_m[:300]
+    return ""
+
+
+def _classify_invocation_error(
+    *,
+    r_code: int,
+    stderr_text: str,
+    ok_resp: bool,
+    resp_err: str,
+    guard_hit: str = "",
+    parse_failed: bool = False,
+    incomplete_evidence: bool = False,
+) -> str:
+    """Evaluate guard_denied unconditionally first; evaluate remaining error classes only on non-OK runs STRICTLY BEFORE MODEL_FALLBACK_ERR_RE."""
+    combined = "\n".join(x for x in (guard_hit, stderr_text, resp_err) if x)
+    if guard_hit or GUARD_DENY_ERR_RE.search(combined):
+        return "guard_denied"
+    if r_code == 0 and ok_resp:
+        return "ok"
+    if PERMISSION_DENY_ERR_RE.search(combined):
+        return "permission_denied"
+    if CONTEXT_OVERFLOW_ERR_RE.search(combined):
+        return "context_overflow"
+    if parse_failed:
+        return "parse_error"
+    if incomplete_evidence:
+        return "incomplete_evidence"
+    if r_code == 124:
+        return "timeout"
+    if MODEL_FALLBACK_ERR_RE.search(combined):
+        return "model_unavailable"
+    return "cli_error"
 
 
 def _upgrade_cmd_model_to_high(pi_cmd: list[str], escalated_cmd: list[str] | None = None) -> list[str]:
@@ -792,6 +993,7 @@ def _load_commit_checker(batch: dict):
     if spec is None or spec.loader is None:
         raise RuntimeError(f"unable to load {checker_path}")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -1372,10 +1574,18 @@ def _write_report_and_receipt(
     pre_mr_execution: dict | None = None,
     unresolved_high_severity_count: int = 0,
     auto_repair_allowed: bool | None = None,
+    session_driver: str | None = None,
+    session_reset_reason: str | None = None,
+    executed_drivers: list[str] | None = None,
+    final_driver: str | None = None,
+    role_models: dict | None = None,
 ) -> None:
     ev_result = "pass" if passed else "fail"
     first_line = _extract_verdict_line(text)
-    agent_prod = "antigravity-cli" if batch.get("reviewer_driver") == "agy" else "pi"
+    eff_final_driver = final_driver or session_driver or (batch.get("reviewer_driver") or "agy")
+    agent_prod = _driver_to_product(eff_final_driver)
+    eff_executed = sorted(set(executed_drivers or ([agent_prod] if cli_launched else [])))
+    mixed_driver_exec = len(eff_executed) > 1
     if batch["mode"] in ("pi-verify", "pi-accept"):
         c_sha = batch.get("canonical_sha256", "0" * 64)
         c_rev = batch.get("contract_revision", 1)
@@ -1404,6 +1614,10 @@ def _write_report_and_receipt(
         "run": run,
         "attempt": attempt,
         "native_session": session,
+        "session_driver": session_driver or (eff_final_driver if cli_launched else None),
+        "session_reset_reason": session_reset_reason,
+        "executed_drivers": eff_executed,
+        "mixed_driver_execution": mixed_driver_exec,
         "cli_launched": cli_launched,
         "verify_exit_code": v_code,
         "reviewer_readonly_verified": readonly_ok,
@@ -1419,6 +1633,7 @@ def _write_report_and_receipt(
         "real_chain_evidence_verified": real_chain_evidence_verified,
         "veto_errors": veto_errors or [],
         "pre_mr_execution": pre_mr_execution,
+        "role_models": role_models,
         "unresolved_high_severity_count": int(unresolved_high_severity_count or 0),
         "auto_repair_allowed": bool(
             (not passed)
@@ -1506,6 +1721,12 @@ def launch(batch, a, run, attempt, resume, ev):
     effective_pi_cmd: list[str] = []
     unresolved_high_severity_count = 0
     auto_repair_allowed: bool | None = None
+    session_driver: str | None = None
+    session_reset_reason: str | None = None
+    executed_drivers_set: set[str] = set()
+    final_driver: str | None = None
+    top_role_models: dict | None = None
+    default_driver = str(batch.get("reviewer_driver") or "agy")
     work_cwd = batch.get("verify_cwd") or a.cwd
     if batch["mode"] == "stub":
         cmd = batch["cli_cmd"] + [batch["stub_mode"], resume or "NULL_RESUME"]
@@ -1734,57 +1955,87 @@ def launch(batch, a, run, attempt, resume, ev):
         if require_real_chain:
             prompt += REAL_CHAIN_REVIEW_ADDENDUM
 
-        if batch.get("reviewer_driver") == "agy":
-            add_dirs: list[str] = []
-            work_real = os.path.realpath(work_cwd)
-            for cand_dir in [str(raw), *effective_read_dirs]:
-                if not cand_dir:
-                    continue
-                real_d = os.path.realpath(cand_dir)
-                if os.path.isdir(real_d) and os.path.commonpath([real_d, work_real]) != work_real and real_d not in add_dirs:
+        work_real = os.path.realpath(work_cwd)
+        add_dirs: list[str] = []
+        pi_allowed_roots: list[str] = [work_real]
+        for cand_dir in [str(raw), *effective_read_dirs]:
+            if not cand_dir:
+                continue
+            real_d = os.path.realpath(cand_dir)
+            if os.path.isdir(real_d):
+                if real_d not in pi_allowed_roots:
+                    pi_allowed_roots.append(real_d)
+                if os.path.commonpath([real_d, work_real]) != work_real and real_d not in add_dirs:
                     add_dirs.append(real_d)
-            dir_flags: list[str] = []
-            for d in add_dirs:
-                dir_flags.extend(["--add-dir", d])
-            tail_flags = dir_flags + (["--conversation", resume] if resume else []) + ["-p", prompt]
-            cmd = effective_pi_cmd + tail_flags
-            raw_fb = batch.get("fallback_pi_cmd")
-            if (
-                isinstance(raw_fb, list)
-                and raw_fb
-                and not batch.get("model_explicit", False)
-                and _extract_model_arg(raw_fb).lower() != _extract_model_arg(effective_pi_cmd).lower()
-            ):
-                fallback_cmd = list(raw_fb) + tail_flags
-        else:
-            dir_flags = []
-            cmd = (
-                effective_pi_cmd
-                + ["--session-dir", str(raw / "pi-sessions")]
-                + (["--session", resume] if resume else [])
-                + [prompt]
-            )
+        dir_flags: list[str] = []
+        for d in add_dirs:
+            dir_flags.extend(["--add-dir", d])
 
-    def _extract_response_from_lines(loc_lines: list[str], loc_session: str | None) -> tuple[bool, str | None, str, str]:
+    def _extract_response_from_lines(
+        loc_lines: list[str],
+        loc_session: str | None,
+        driver: str = "",
+    ) -> tuple[bool, str | None, str, str, dict]:
+        meta_flags = {"guard_hit": "", "parse_failed": False, "incomplete_evidence": False}
         if batch["mode"] == "stub":
-            return True, loc_session, "\n".join(l for l in loc_lines if not l.startswith(("STARTED", "SESSION:"))), ""
-        events = [ev_obj for ev_obj in (_safe_parse_json_line(l) for l in loc_lines) if ev_obj]
+            return True, loc_session, "\n".join(l for l in loc_lines if not l.startswith(("STARTED", "SESSION:"))), "", meta_flags
+        eff_driver = driver or default_driver
+        events: list[dict] = []
+        nonempty_lines = 0
+        for l in loc_lines:
+            if l.strip():
+                nonempty_lines += 1
+            ev_obj = _safe_parse_json_line(l)
+            if ev_obj:
+                events.append(ev_obj)
+        if nonempty_lines > 0 and not events:
+            meta_flags["parse_failed"] = True
+            return False, loc_session, "", "unparseable JSONL output from reviewer CLI", meta_flags
         res_events = [e for e in events if e.get("event") == "result"]
-        if batch.get("reviewer_driver") == "agy" or res_events:
+        if eff_driver == "agy" or (not driver and res_events):
             res_ev = res_events[-1] if res_events else {}
             res_obj = res_ev.get("result") or {}
             if res_obj.get("conversation_id"):
                 loc_session = res_obj["conversation_id"]
-            if not res_ev or res_obj.get("status") != "SUCCESS":
-                err_msg = res_obj.get("error") or f"status={res_obj.get('status')!r}"
-                return False, loc_session, "", err_msg
-            return True, loc_session, (res_obj.get("response") or "").strip(), ""
-        finals = [e["message"] for e in events if e.get("type") == "message_end" and e.get("message", {}).get("role") == "assistant"]
-        last = finals[-1] if finals else {}
-        if last.get("stopReason") != "stop":
-            err_msg = last.get("errorMessage") or f"stopReason={last.get('stopReason')!r}"
-            return False, loc_session, "", err_msg
-        return True, loc_session, "".join(c.get("text", "") for c in last.get("content", []) if c.get("type") == "text").strip(), ""
+            if not res_ev:
+                meta_flags["incomplete_evidence"] = True
+                return False, loc_session, "", "missing AGY terminal result event", meta_flags
+            if res_obj.get("status") != "SUCCESS":
+                err_msg = str(res_obj.get("error") or f"status={res_obj.get('status')!r}")
+                return False, loc_session, "", err_msg, meta_flags
+            return True, loc_session, (res_obj.get("response") or "").strip(), "", meta_flags
+        # Pi JSONL parser: scan ALL toolResult / tool_execution_end events for L0 guard denial first!
+        guard_hit = _scan_pi_events_for_guard_denial(events)
+        if guard_hit:
+            meta_flags["guard_hit"] = guard_hit
+            return False, loc_session, "", guard_hit, meta_flags
+        finals = [
+            e["message"]
+            for e in events
+            if e.get("type") == "message_end" and isinstance(e.get("message"), dict) and e["message"].get("role") == "assistant"
+        ]
+        if not finals:
+            meta_flags["incomplete_evidence"] = True
+            return False, loc_session, "", "missing Pi assistant message_end event", meta_flags
+        last = finals[-1]
+        stop_reason = last.get("stopReason")
+        if stop_reason != "stop":
+            raw_err_msg = str(last.get("errorMessage") or "").strip()
+            err_msg = raw_err_msg or f"stopReason={stop_reason!r}"
+            if stop_reason == "length":
+                err_msg = f"context_overflow: {err_msg}"
+            elif stop_reason == "error" and raw_err_msg:
+                # Upstream/provider error returned with exit 0; let _classify_invocation_error()
+                # apply strict precedence (guard_denied -> permission_denied -> context_overflow -> model_unavailable -> cli_error).
+                pass
+            else:
+                meta_flags["incomplete_evidence"] = True
+            return False, loc_session, "", err_msg, meta_flags
+        text_out = "".join(c.get("text", "") for c in (last.get("content") or []) if isinstance(c, dict) and c.get("type") == "text").strip()
+        if not text_out:
+            meta_flags["incomplete_evidence"] = True
+            return False, loc_session, "", "empty Pi assistant response text", meta_flags
+        return True, loc_session, text_out, "", meta_flags
 
     active_procs: set[subprocess.Popen] = set()
     active_procs_lock = threading.Lock()
@@ -1798,83 +2049,343 @@ def launch(batch, a, run, attempt, resume, ev):
         stdout_file: Path,
         stderr_file: Path,
         emit_meta_on_start: bool = True,
+        stdin_file: Path | None = None,
+        extra_env: dict[str, str] | None = None,
+        timeout_sec: int | None = None,
     ) -> tuple[int, str | None, bool, list[str], str]:
         nonlocal meta_started_emitted
         argv_file.write_text(json.dumps(run_cmd, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         loc_session, loc_started, loc_lines = None, False, []
         in_main_thread = threading.current_thread() is threading.main_thread()
-        with open(stdout_file, "w", encoding="utf-8") as out, open(stderr_file, "w", encoding="utf-8") as err_f:
-            try:
-                proc = subprocess.Popen(
-                    run_cmd,
-                    cwd=work_cwd,
-                    stdout=subprocess.PIPE,
-                    stderr=err_f,
-                    text=True,
-                    start_new_session=True,
-                )
-            except OSError as exc:
-                err_f.write(f"{exc}\n")
-                err_f.flush()
-                loc_code = 127 if isinstance(exc, FileNotFoundError) else 126
-            else:
-                with active_procs_lock:
-                    active_procs.add(proc)
-                prev_cli_sigterm = None
-                if in_main_thread:
-                    prev_cli_sigterm = signal.getsignal(signal.SIGTERM)
-
-                    def _forward_cli_sigterm(signum, _frame):
-                        with active_procs_lock:
-                            procs_snap = list(active_procs)
-                        for p_item in procs_snap:
-                            _kill_proc_group(p_item)
-                        raise SystemExit(128 + signum)
-
-                    signal.signal(signal.SIGTERM, _forward_cli_sigterm)
+        child_env = os.environ.copy()
+        if extra_env:
+            child_env.update(extra_env)
+        timed_out_flag = threading.Event()
+        stdin_fh = open(stdin_file, "rb") if stdin_file is not None else None
+        try:
+            with open(stdout_file, "w", encoding="utf-8") as out, open(stderr_file, "w", encoding="utf-8") as err_f:
                 try:
-                    for line in proc.stdout:
-                        out.write(line)
-                        out.flush()
-                        loc_lines.append(line.rstrip("\n"))
-                        if batch["mode"] == "stub":
-                            if line.startswith("SESSION:"):
-                                loc_session = line.split(":", 1)[1].strip()
-                            hit = line.startswith("STARTED")
-                        else:
-                            event = _safe_parse_json_line(line)
-                            if event.get("type") == "session":
-                                loc_session = event.get("id")
-                                hit = True
-                            elif event.get("event") == "init":
-                                loc_session = event.get("conversation_id") or (event.get("init") or {}).get("conversation_id")
-                                hit = True
-                            else:
-                                hit = False
-                        if hit and not loc_started:
-                            loc_started = True
-                            if emit_meta_on_start:
-                                with meta_started_lock:
-                                    if not meta_started_emitted:
-                                        meta_started_emitted = True
-                                        meta(session=loc_session or a.session, started=True)
-                    loc_code = proc.wait()
-                finally:
+                    proc = subprocess.Popen(
+                        run_cmd,
+                        cwd=work_cwd,
+                        stdin=stdin_fh,
+                        stdout=subprocess.PIPE,
+                        stderr=err_f,
+                        env=child_env,
+                        text=True,
+                        start_new_session=True,
+                    )
+                except OSError as exc:
+                    err_f.write(f"{exc}\n")
+                    err_f.flush()
+                    loc_code = 127 if isinstance(exc, FileNotFoundError) else 126
+                else:
                     with active_procs_lock:
-                        active_procs.discard(proc)
-                    if in_main_thread and prev_cli_sigterm is not None:
-                        signal.signal(signal.SIGTERM, prev_cli_sigterm)
+                        active_procs.add(proc)
+                    watchdog = None
+                    if timeout_sec and timeout_sec > 0:
+                        def _on_timeout(p_ref=proc):
+                            timed_out_flag.set()
+                            _kill_proc_group(p_ref)
+                        watchdog = threading.Timer(timeout_sec, _on_timeout)
+                        watchdog.daemon = True
+                        watchdog.start()
+                    prev_cli_sigterm = None
+                    if in_main_thread:
+                        prev_cli_sigterm = signal.getsignal(signal.SIGTERM)
+
+                        def _forward_cli_sigterm(signum, _frame):
+                            with active_procs_lock:
+                                procs_snap = list(active_procs)
+                            for p_item in procs_snap:
+                                _kill_proc_group(p_item)
+                            raise SystemExit(128 + signum)
+
+                        signal.signal(signal.SIGTERM, _forward_cli_sigterm)
+                    try:
+                        for line in proc.stdout:
+                            out.write(line)
+                            out.flush()
+                            loc_lines.append(line.rstrip("\n"))
+                            if batch["mode"] == "stub":
+                                if line.startswith("SESSION:"):
+                                    loc_session = line.split(":", 1)[1].strip()
+                                hit = line.startswith("STARTED")
+                            else:
+                                event = _safe_parse_json_line(line)
+                                if event.get("type") == "session":
+                                    loc_session = event.get("id")
+                                    hit = True
+                                elif event.get("event") == "init":
+                                    loc_session = event.get("conversation_id") or (event.get("init") or {}).get("conversation_id")
+                                    hit = True
+                                else:
+                                    hit = False
+                            if hit and not loc_started:
+                                loc_started = True
+                                if emit_meta_on_start:
+                                    with meta_started_lock:
+                                        if not meta_started_emitted:
+                                            meta_started_emitted = True
+                                            meta(session=loc_session or a.session, started=True)
+                        loc_code = proc.wait()
+                    finally:
+                        if watchdog is not None:
+                            watchdog.cancel()
+                        with active_procs_lock:
+                            active_procs.discard(proc)
+                        if in_main_thread and prev_cli_sigterm is not None:
+                            signal.signal(signal.SIGTERM, prev_cli_sigterm)
+                    if timed_out_flag.is_set():
+                        loc_code = 124
+                        err_f.write(f"\nreviewer CLI timed out after {timeout_sec}s and was terminated via killpg\n")
+                        err_f.flush()
+        finally:
+            if stdin_fh is not None:
+                stdin_fh.close()
         loc_err = stderr_file.read_text(encoding="utf-8", errors="replace")
         return loc_code, loc_session, loc_started, loc_lines, loc_err
 
-    def _run_reviewer_once(run_cmd: list[str]) -> tuple[int, str | None, bool, list[str], str]:
-        return _run_cli_cmd(
-            run_cmd,
-            argv_file=raw / "cli.argv.json",
-            stdout_file=raw / "cli.stdout",
-            stderr_file=raw / "cli.stderr",
-            emit_meta_on_start=True,
+    def _prepare_driver_invocation(
+        base_cmd: list[str],
+        role_prompt: str,
+        role_resume: str | None,
+        *,
+        role_resume_driver: str | None,
+        session_dir: Path,
+        prompt_artifact_dir: Path,
+        prompt_tag: str,
+    ) -> tuple[list[str], str, Path | None, dict[str, str], str | None, str | None]:
+        """Build a driver-specific command with dynamic {READ_TOOL} rendering, file-backed Pi stdin, and cross-driver session reset."""
+        cmd_driver = _infer_cmd_driver(base_cmd, default_driver=default_driver)
+        rendered_prompt = _render_driver_prompt(role_prompt, cmd_driver)
+        reset_reason: str | None = None
+        effective_resume = role_resume
+        if role_resume and role_resume_driver and role_resume_driver != cmd_driver:
+            effective_resume = None
+            reset_reason = "driver_switch"
+        if cmd_driver == "agy":
+            has_timeout = any(x == "--print-timeout" or x.startswith("--print-timeout=") for x in base_cmd)
+            timeout_flags = [] if has_timeout else ["--print-timeout", "900s"]
+            full_cmd = (
+                list(base_cmd)
+                + timeout_flags
+                + list(dir_flags)
+                + (["--conversation", effective_resume] if effective_resume else [])
+                + ["-p", rendered_prompt]
+            )
+            return full_cmd, cmd_driver, None, {}, reset_reason, None
+
+        # Pi driver: check prompt byte budget, write file-backed stdin under raw/, attach GOV_PI_ALLOWED_ROOTS
+        prompt_bytes = rendered_prompt.encode("utf-8")
+        max_bytes = int(os.environ.get("AUTOLOOP_MAX_PI_PROMPT_BYTES") or DEFAULT_MAX_PI_PROMPT_BYTES)
+        if len(prompt_bytes) > max_bytes:
+            return (
+                list(base_cmd),
+                cmd_driver,
+                None,
+                {},
+                reset_reason,
+                f"context_overflow: Pi prompt size ({len(prompt_bytes)} B) exceeds budget ({max_bytes} B)",
+            )
+        prompt_artifact_dir.mkdir(parents=True, exist_ok=True)
+        prompt_file = prompt_artifact_dir / f"{prompt_tag}.prompt.txt"
+        prompt_file.write_bytes(prompt_bytes)
+        meta_file = prompt_artifact_dir / f"{prompt_tag}.prompt.meta.json"
+        meta_file.write_text(
+            json.dumps(
+                {
+                    "prompt_file": prompt_file.name,
+                    "prompt_bytes": len(prompt_bytes),
+                    "prompt_sha256": hashlib.sha256(prompt_bytes).hexdigest(),
+                    "driver": "pi",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
         )
+        full_cmd = (
+            list(base_cmd)
+            + ["--session-dir", str(session_dir)]
+            + (["--session", effective_resume] if effective_resume else [])
+        )
+        extra_env = {"GOV_PI_ALLOWED_ROOTS": json.dumps(pi_allowed_roots, ensure_ascii=False)}
+        return full_cmd, cmd_driver, prompt_file, extra_env, reset_reason, None
+
+    def _execute_with_driver_and_fallback(
+        *,
+        role_label: str,
+        primary_base_cmd: list[str],
+        fallback_candidates: list[list[str] | None],
+        role_prompt: str,
+        fallback_prompt: str | None,
+        role_resume: str | None,
+        role_resume_driver: str | None,
+        artifact_dir: Path,
+        session_dir: Path,
+        argv_file: Path,
+        stdout_file: Path,
+        stderr_file: Path,
+        primary_stderr_file: Path,
+        fresh_session_on_fallback: bool = False,
+    ) -> dict:
+        """Shared per-command execution & 1-hop fallback primitive used by BOTH fast/single and pre-mr dual."""
+        pi_timeout_sec = int(os.environ.get("AUTOLOOP_PI_TIMEOUT_SEC") or DEFAULT_PI_TIMEOUT_SEC)
+        attempts_log: list[dict] = []
+
+        def _run_one(base_c: list[str], p_text: str, r_id: str | None, r_drv: str | None, attempt_num: int, fb_flag: bool):
+            spec = _extract_cmd_spec(base_c, default_driver=default_driver)
+            built_cmd, cmd_drv, stdin_p, x_env, reset_rsn, pre_err = _prepare_driver_invocation(
+                base_c,
+                p_text,
+                r_id,
+                role_resume_driver=r_drv,
+                session_dir=session_dir,
+                prompt_artifact_dir=artifact_dir,
+                prompt_tag=f"{role_label}_attempt{attempt_num}",
+            )
+            executed_drivers_set.add(_driver_to_product(cmd_drv))
+            if pre_err is not None:
+                err_cls = _classify_invocation_error(
+                    r_code=4, stderr_text=pre_err, ok_resp=False, resp_err=pre_err
+                )
+                att_entry = {
+                    "turn": role_label,
+                    "attempt": attempt_num,
+                    "driver": spec["driver"],
+                    "provider": spec["provider"],
+                    "model": spec["model"],
+                    "effort": spec["effort"],
+                    "exit_code": 4,
+                    "error_class": err_cls,
+                    "fallback_triggered": fb_flag,
+                }
+                if reset_rsn:
+                    att_entry["session_reset_reason"] = reset_rsn
+                attempts_log.append(att_entry)
+                return 4, None, False, [], pre_err, False, "", pre_err, err_cls, built_cmd, spec, reset_rsn
+
+            t_sec = pi_timeout_sec if cmd_drv == "pi" else None
+            r_code, r_sess, r_started, r_lines, r_err = _run_cli_cmd(
+                built_cmd,
+                argv_file=argv_file,
+                stdout_file=stdout_file,
+                stderr_file=stderr_file,
+                emit_meta_on_start=True,
+                stdin_file=stdin_p,
+                extra_env=x_env,
+                timeout_sec=t_sec,
+            )
+            if r_code == 0:
+                ok_resp, parsed_sess, resp_text, resp_err, mflags = _extract_response_from_lines(
+                    r_lines, r_sess, driver=cmd_drv
+                )
+            else:
+                # Even on non-zero exit, scan Pi JSONL for guard denials so guard_denied takes strict precedence.
+                guard_hit_nz = ""
+                if cmd_drv == "pi" and r_lines:
+                    evs = [eo for eo in (_safe_parse_json_line(ln) for ln in r_lines) if eo]
+                    guard_hit_nz = _scan_pi_events_for_guard_denial(evs)
+                ok_resp, parsed_sess, resp_text, resp_err = False, r_sess, "", r_err
+                mflags = {"guard_hit": guard_hit_nz, "parse_failed": False, "incomplete_evidence": False}
+            err_cls = _classify_invocation_error(
+                r_code=r_code,
+                stderr_text=r_err,
+                ok_resp=ok_resp,
+                resp_err=resp_err,
+                guard_hit=mflags["guard_hit"],
+                parse_failed=mflags["parse_failed"],
+                incomplete_evidence=mflags["incomplete_evidence"],
+            )
+            if err_cls == "guard_denied":
+                ok_resp = False
+                resp_text = ""
+                resp_err = mflags["guard_hit"] or resp_err or r_err.strip()[:300] or "guard_denied"
+            att_entry = {
+                "turn": role_label,
+                "attempt": attempt_num,
+                "driver": spec["driver"],
+                "provider": spec["provider"],
+                "model": spec["model"],
+                "effort": spec["effort"],
+                "exit_code": r_code,
+                "error_class": err_cls,
+                "fallback_triggered": fb_flag,
+            }
+            if reset_rsn:
+                att_entry["session_reset_reason"] = reset_rsn
+            attempts_log.append(att_entry)
+            return r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err, err_cls, built_cmd, spec, reset_rsn
+
+        (
+            r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err,
+            err_cls, used_cmd, used_spec, used_reset_reason,
+        ) = _run_one(primary_base_cmd, role_prompt, role_resume, role_resume_driver, 1, False)
+        any_started = bool(r_started)
+        used_base = list(primary_base_cmd)
+        used_fb = False
+
+        if (
+            (r_code != 0 or not ok_resp)
+            and err_cls == "model_unavailable"
+            and err_cls not in NON_FALLBACK_ERROR_CLASSES
+            and not batch.get("model_explicit", False)
+        ):
+            chosen_fb_base = _select_dedup_fallback_cmd(
+                primary_base_cmd, fallback_candidates, default_driver=default_driver
+            )
+            if chosen_fb_base is not None:
+                primary_err_signal = r_err if r_code != 0 else resp_err
+                primary_stderr_file.write_text(primary_err_signal, encoding="utf-8")
+                fb_prompt_eff = fallback_prompt or role_prompt
+                fb_driver = _infer_cmd_driver(chosen_fb_base, default_driver=default_driver)
+                fb_same_driver = fb_driver == used_spec["driver"]
+                start_fresh_fb = bool(
+                    fresh_session_on_fallback or (fallback_prompt is not None and fallback_prompt != role_prompt)
+                )
+                fb_resume = (
+                    None
+                    if start_fresh_fb
+                    else (
+                        role_resume
+                        if (role_resume and fb_same_driver and (not role_resume_driver or role_resume_driver == fb_driver))
+                        else None
+                    )
+                )
+                fb_resume_drv = fb_driver if fb_resume else None
+                fb_reset = "driver_switch" if not fb_same_driver else None
+                (
+                    r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err,
+                    err_cls, used_cmd, used_spec, sub_reset,
+                ) = _run_one(chosen_fb_base, fb_prompt_eff, fb_resume, fb_resume_drv, 2, True)
+                r_started = any_started or bool(r_started)
+                if fb_reset and attempts_log:
+                    attempts_log[-1].setdefault("session_reset_reason", fb_reset)
+                    used_reset_reason = fb_reset
+                elif sub_reset:
+                    used_reset_reason = sub_reset
+                used_base = list(chosen_fb_base)
+                used_fb = True
+
+        return {
+            "code": r_code,
+            "session": parsed_sess,
+            "started": r_started,
+            "lines": r_lines,
+            "err": r_err,
+            "ok_resp": ok_resp,
+            "text": resp_text,
+            "resp_err": resp_err,
+            "error_class": err_cls,
+            "used_cmd": used_cmd,
+            "used_base": used_base,
+            "used_spec": used_spec,
+            "used_fb": used_fb,
+            "attempts": attempts_log,
+            "session_reset_reason": used_reset_reason,
+        }
 
     pre_mr_execution: dict | None = None
     use_dual_pre_mr = False
@@ -1954,6 +2465,8 @@ def launch(batch, a, run, attempt, resume, ev):
         last_role_argv: list[str] = []
         last_role_argv_lock = threading.Lock()
         role_effective_base: dict[str, list[str]] = {}
+        role_session_driver: dict[str, str] = {}
+        role_session_to_driver: dict[str, str] = {}
         role_models: dict[str, dict[str, object]] = {}
 
         prev_dual_sigterm = signal.getsignal(signal.SIGTERM)
@@ -1967,24 +2480,6 @@ def launch(batch, a, run, attempt, resume, ev):
 
         signal.signal(signal.SIGTERM, _forward_dual_sigterm)
 
-        def _build_role_cmd(base_cmd: list[str], role_prompt: str, role_resume: str | None) -> list[str]:
-            if batch.get("reviewer_driver") == "agy":
-                has_timeout = any(x == "--print-timeout" or x.startswith("--print-timeout=") for x in base_cmd)
-                timeout_flags = [] if has_timeout else ["--print-timeout", "900s"]
-                return (
-                    list(base_cmd)
-                    + timeout_flags
-                    + list(dir_flags)
-                    + (["--conversation", role_resume] if role_resume else [])
-                    + ["-p", role_prompt]
-                )
-            return (
-                list(base_cmd)
-                + ["--session-dir", str(pre_mr_dir / "pi-sessions")]
-                + (["--session", role_resume] if role_resume else [])
-                + [role_prompt]
-            )
-
         def _invoke_role(
             role: str,
             role_prompt: str,
@@ -1992,7 +2487,7 @@ def launch(batch, a, run, attempt, resume, ev):
             is_arbiter: bool,
             fallback_prompt: str | None = None,
         ) -> tuple[int, str | None, str, str]:
-            nonlocal last_role_argv
+            nonlocal last_role_argv, final_driver, session_driver
             role_root = role.split("_supplement_", 1)[0]
             if is_arbiter or role_root == "arbiter":
                 default_base = arbiter_base_cmd
@@ -2004,58 +2499,66 @@ def launch(batch, a, run, attempt, resume, ev):
                 default_base = reviewer_base_cmd
             with last_role_argv_lock:
                 base_cmd = list(role_effective_base.get(role_root) or default_base)
-            role_cmd = _build_role_cmd(base_cmd, role_prompt, role_resume)
-            argv_p = pre_mr_dir / f"{role}.argv.json"
-            out_p = pre_mr_dir / f"{role}.stdout"
-            err_p = pre_mr_dir / f"{role}.stderr"
-            r_code, r_sess, _r_started, r_lines, r_err = _run_cli_cmd(
-                role_cmd, argv_file=argv_p, stdout_file=out_p, stderr_file=err_p, emit_meta_on_start=True
+                prev_role_drv = role_session_driver.get(role_root)
+
+            res = _execute_with_driver_and_fallback(
+                role_label=role,
+                primary_base_cmd=base_cmd,
+                fallback_candidates=[raw_fb_base, effective_pi_cmd],
+                role_prompt=role_prompt,
+                fallback_prompt=fallback_prompt,
+                role_resume=role_resume,
+                role_resume_driver=prev_role_drv,
+                artifact_dir=pre_mr_dir,
+                session_dir=pre_mr_dir / "pi-sessions",
+                argv_file=pre_mr_dir / f"{role}.argv.json",
+                stdout_file=pre_mr_dir / f"{role}.stdout",
+                stderr_file=pre_mr_dir / f"{role}.stderr",
+                primary_stderr_file=pre_mr_dir / f"{role}.primary.stderr",
+                fresh_session_on_fallback=True,
             )
-            used_cmd = role_cmd
-            used_fb = False
-            ok_resp, parsed_sess, resp_text, resp_err = (
-                _extract_response_from_lines(r_lines, r_sess) if r_code == 0 else (False, r_sess, "", r_err)
-            )
-            err_signal = r_err if r_code != 0 else resp_err
-            chosen_fb_base = (
-                _select_dedup_fallback_cmd(base_cmd, [raw_fb_base, effective_pi_cmd])
-                if (
-                    not batch.get("model_explicit", False)
-                    and not GUARD_DENY_ERR_RE.search(err_signal)
-                    and bool(MODEL_FALLBACK_ERR_RE.search(err_signal))
-                )
-                else None
-            )
-            if (r_code != 0 or not ok_resp) and chosen_fb_base:
-                (pre_mr_dir / f"{role}.primary.stderr").write_text(err_signal, encoding="utf-8")
-                fb_prompt_eff = fallback_prompt or role_prompt
-                fb_role_cmd = _build_role_cmd(chosen_fb_base, fb_prompt_eff, None)
-                r_code, r_sess, _r_started, r_lines, r_err = _run_cli_cmd(
-                    fb_role_cmd, argv_file=argv_p, stdout_file=out_p, stderr_file=err_p, emit_meta_on_start=True
-                )
-                used_cmd = fb_role_cmd
-                used_fb = True
-                with last_role_argv_lock:
-                    role_effective_base[role_root] = list(chosen_fb_base)
-                ok_resp, parsed_sess, resp_text, resp_err = (
-                    _extract_response_from_lines(r_lines, r_sess) if r_code == 0 else (False, r_sess, "", r_err)
-                )
+            r_code = res["code"]
+            parsed_sess = res["session"]
+            ok_resp = res["ok_resp"]
+            resp_text = res["text"]
+            resp_err = res["resp_err"]
+            r_err = res["err"]
+            used_cmd = res["used_cmd"]
+            used_spec = res["used_spec"]
+            used_fb = res["used_fb"]
             (pre_mr_dir / f"{role}.exit").write_text(f"{r_code}\n", encoding="utf-8")
             with last_role_argv_lock:
+                if used_fb:
+                    role_effective_base[role_root] = list(res["used_base"])
+                role_session_driver[role_root] = used_spec["driver"]
+                if parsed_sess:
+                    role_session_to_driver[parsed_sess] = used_spec["driver"]
                 prev_rm = role_models.get(role_root)
+                default_spec = _extract_cmd_spec(default_base, default_driver=default_driver)
                 configured_model = (prev_rm or {}).get("configured") or _extract_model_arg(default_base)
+                configured_spec = (prev_rm or {}).get("configured_spec") or {
+                    k: default_spec[k] for k in ("driver", "provider", "model", "effort")
+                }
                 prev_fb = bool((prev_rm or {}).get("fallback_used", False))
+                prev_attempts = list((prev_rm or {}).get("attempts") or [])
+                prev_attempts.extend(res["attempts"])
                 role_models[role_root] = {
                     "configured": configured_model,
                     "effective": _extract_model_arg(used_cmd),
                     "fallback_used": prev_fb or used_fb,
+                    "configured_spec": configured_spec,
+                    "effective_spec": {k: used_spec[k] for k in ("driver", "provider", "model", "effort")},
+                    "attempts": prev_attempts,
                 }
                 if is_arbiter or not last_role_argv:
                     last_role_argv = list(used_cmd)
+                if is_arbiter:
+                    final_driver = used_spec["driver"]
+                    session_driver = used_spec["driver"]
             if r_code != 0:
-                return r_code, r_sess, "", r_err
+                return r_code, parsed_sess, "", r_err
             if not ok_resp:
-                return 4, parsed_sess, "", f"assistant error: {resp_err}"
+                return 4, parsed_sess, "", f"assistant error ({res['error_class']}): {resp_err}"
             return 0, parsed_sess, resp_text, ""
 
         default_hunt = Path(__file__).resolve().parent.parent / "references" / "autoloop-review-hunt.md"
@@ -2082,18 +2585,39 @@ def launch(batch, a, run, attempt, resume, ev):
             signal.signal(signal.SIGTERM, prev_dual_sigterm)
 
         # Keep attempt-1/cli.argv.json and cli.exit populated for Review Model Router & existing telemetry
-        summary_argv = last_role_argv or _build_role_cmd(arbiter_base_cmd, "(dual-arbiter pre-mr review)", None)
+        summary_argv = last_role_argv or list(arbiter_base_cmd)
         (raw / "cli.argv.json").write_text(json.dumps(summary_argv, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         code = int(dual_res.get("cli_code") or 0)
         err = str(dual_res.get("cli_err") or "")
         session = dual_res.get("session")
+        if session_driver is None:
+            inferred_drv = (
+                (role_session_to_driver.get(session) if session else None)
+                or role_session_driver.get("reviewer_a")
+                or role_session_driver.get("reviewer_b")
+            )
+            if inferred_drv:
+                session_driver = inferred_drv
+                final_driver = inferred_drv
         started = meta_started_emitted
         text = str(dual_res.get("text") or "").strip()
         (raw / "cli.exit").write_text(f"{code}\n", encoding="utf-8")
         (raw / "cli.stderr").write_text(err, encoding="utf-8")
+        rev_a_spec = (role_models.get("reviewer_a") or {}).get("effective_spec") or {}
+        rev_b_spec = (role_models.get("reviewer_b") or {}).get("effective_spec") or {}
+        dual_model_coverage = bool(
+            rev_a_spec.get("model")
+            and rev_b_spec.get("model")
+            and not _is_same_model_family(rev_a_spec, rev_b_spec)
+        )
+        top_role_models = role_models
         if pre_mr_execution is not None:
             pre_mr_execution["coverage_summary"] = dual_res.get("coverage_summary")
             pre_mr_execution["role_models"] = role_models
+            pre_mr_execution["dual_blind_sessions"] = True
+            pre_mr_execution["dual_model_coverage"] = dual_model_coverage
+            pre_mr_execution["executed_drivers"] = sorted(executed_drivers_set)
+            pre_mr_execution["mixed_driver_execution"] = len(executed_drivers_set) > 1
         unresolved_high_severity_count = int(dual_res.get("unresolved_high_severity_count") or 0)
         if unresolved_high_severity_count > 0:
             auto_repair_allowed = False
@@ -2107,35 +2631,73 @@ def launch(batch, a, run, attempt, resume, ev):
             meta(session=session or a.session, started=started)
             sys.stderr.write(err or f"pre-mr cli exit {code}")
             return code
-    else:
-        single_configured = _extract_model_arg(effective_pi_cmd)
-        single_effective = single_configured
-        single_used_fb = False
-        code, session, started, lines, err = _run_reviewer_once(cmd)
-        ok_resp, session, text, err_msg = (
-            _extract_response_from_lines(lines, session) if code == 0 else (False, session, "", err)
+    elif batch["mode"] == "stub":
+        code, session, started, lines, err = _run_cli_cmd(
+            cmd,
+            argv_file=raw / "cli.argv.json",
+            stdout_file=raw / "cli.stdout",
+            stderr_file=raw / "cli.stderr",
+            emit_meta_on_start=True,
         )
-        err_signal = err if code != 0 else err_msg
-        if (
-            (code != 0 or not ok_resp)
-            and fallback_cmd is not None
-            and not GUARD_DENY_ERR_RE.search(err_signal)
-            and MODEL_FALLBACK_ERR_RE.search(err_signal)
-        ):
-            (raw / "cli.primary.stderr").write_text(err_signal, encoding="utf-8")
-            code, session, started, lines, err = _run_reviewer_once(fallback_cmd)
-            single_effective = _extract_model_arg(fallback_cmd)
-            single_used_fb = True
-            if code == 0:
-                ok_resp, session, text, err_msg = _extract_response_from_lines(lines, session)
+        ok_resp, session, text, err_msg, _ = (
+            _extract_response_from_lines(lines, session, driver="stub") if code == 0 else (False, session, "", err, {})
+        )
+        (raw / "cli.exit").write_text(f"{code}\n")
+        if code != 0:
+            if started and not batch.get("allow_rerun", False):
+                with open(ev / "report-abort.md", "a") as f:
+                    f.write(f"# 执行中止报告\n\n- cli exit {code}: `{err.strip()[:500]}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
+                meta(session=session or a.session, started=True, finished=True)
+                print("执行中止：CLI 异常退出，已生成中止报告，禁止重跑", flush=True)
+                return 0
+            meta(session=session or a.session, started=started)
+            sys.stderr.write(err or f"cli exit {code}")
+            return code
+    else:
+        raw_fb = batch.get("fallback_pi_cmd") if isinstance(batch.get("fallback_pi_cmd"), list) else None
+        single_role_key = "single" if review_profile == "pre-mr" else "fast"
+        single_configured_spec = _extract_cmd_spec(effective_pi_cmd, default_driver=default_driver)
+        res = _execute_with_driver_and_fallback(
+            role_label=single_role_key,
+            primary_base_cmd=effective_pi_cmd,
+            fallback_candidates=[raw_fb],
+            role_prompt=prompt,
+            fallback_prompt=prompt,
+            role_resume=resume,
+            role_resume_driver=batch.get("expected_resume_driver") or (default_driver if resume else None),
+            artifact_dir=raw,
+            session_dir=raw / "pi-sessions",
+            argv_file=raw / "cli.argv.json",
+            stdout_file=raw / "cli.stdout",
+            stderr_file=raw / "cli.stderr",
+            primary_stderr_file=raw / "cli.primary.stderr",
+        )
+        code = res["code"]
+        session = res["session"]
+        started = meta_started_emitted or bool(res["started"])
+        err = res["err"]
+        ok_resp = res["ok_resp"]
+        text = res["text"]
+        err_msg = res["resp_err"]
+        used_spec = res["used_spec"]
+        session_driver = used_spec["driver"]
+        final_driver = used_spec["driver"]
+        session_reset_reason = res["session_reset_reason"]
+        single_rm_entry = {
+            "configured": _extract_model_arg(effective_pi_cmd),
+            "effective": _extract_model_arg(res["used_cmd"]),
+            "fallback_used": res["used_fb"],
+            "configured_spec": {k: single_configured_spec[k] for k in ("driver", "provider", "model", "effort")},
+            "effective_spec": {k: used_spec[k] for k in ("driver", "provider", "model", "effort")},
+            "attempts": res["attempts"],
+        }
+        top_role_models = {single_role_key: single_rm_entry}
         if pre_mr_execution is not None:
-            pre_mr_execution["role_models"] = {
-                "single": {
-                    "configured": single_configured,
-                    "effective": single_effective,
-                    "fallback_used": single_used_fb,
-                }
-            }
+            pre_mr_execution["role_models"] = {"single": single_rm_entry}
+            pre_mr_execution["dual_blind_sessions"] = False
+            pre_mr_execution["dual_model_coverage"] = False
+            pre_mr_execution["executed_drivers"] = sorted(executed_drivers_set)
+            pre_mr_execution["mixed_driver_execution"] = len(executed_drivers_set) > 1
         (raw / "cli.exit").write_text(f"{code}\n")
         if code != 0:
             if started and not batch.get("allow_rerun", False):
@@ -2150,15 +2712,15 @@ def launch(batch, a, run, attempt, resume, ev):
         if not ok_resp:
             if not batch.get("allow_rerun", False):
                 with open(ev / "report-abort.md", "a") as f:
-                    f.write(f"# 执行中止报告\n\n- assistant error: `{err_msg}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
+                    f.write(f"# 执行中止报告\n\n- assistant error ({res['error_class']}): `{err_msg}`\n- 治理结论: BLOCKED（禁止重跑）\n\n")
                 meta(session=session or a.session, started=True, finished=True)
                 print(f"执行中止：模型未正常完成（{err_msg[:120]}），禁止重跑", flush=True)
                 return 0
             meta(session=session, started=started)
-            sys.stderr.write(f"BLOCKED: assistant error ({err_msg})")
+            sys.stderr.write(f"BLOCKED: assistant error ({res['error_class']}: {err_msg})")
             return 4
     expected = batch.get("expected_resume")
-    if expected and session != expected:
+    if expected and session != expected and session_reset_reason != "driver_switch":
         with open(ev / "report-abort.md", "a") as f:
             f.write(f"# 执行中止报告\n\n- post-output session {session!r} != expected {expected!r}\n- 治理结论: BLOCKED\n\n")
         meta(session=session, started=True, finished=True)
@@ -2229,6 +2791,11 @@ def launch(batch, a, run, attempt, resume, ev):
         pre_mr_execution=pre_mr_execution,
         unresolved_high_severity_count=unresolved_high_severity_count,
         auto_repair_allowed=auto_repair_allowed,
+        session_driver=session_driver,
+        session_reset_reason=session_reset_reason,
+        executed_drivers=sorted(executed_drivers_set),
+        final_driver=final_driver,
+        role_models=top_role_models,
     )
     meta(session=session, started=True, finished=True)
     print("报告已交付：治理结论见 report.md（" + first_line + "）", flush=True)
