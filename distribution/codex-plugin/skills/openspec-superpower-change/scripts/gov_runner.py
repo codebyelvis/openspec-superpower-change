@@ -140,7 +140,7 @@ MODEL_FALLBACK_ERR_RE = re.compile(
 )
 GUARD_DENY_ERR_RE = re.compile(
     r"(readonly-review-guard|readonly-review allowlist|in readonly review|BLOCKED \(agy-readonly-review\)"
-    r"|pi-readonly-guard|BLOCKED \(pi-readonly-guard\))",
+    r"|pi-readonly-guard|BLOCKED \(pi-readonly-guard\)|autoloop-driver-guard)",
     re.IGNORECASE,
 )
 PERMISSION_DENY_ERR_RE = re.compile(
@@ -401,13 +401,59 @@ def _infer_cmd_driver(cmd: list[str], default_driver: str = "agy") -> str:
     if not cmd:
         return default_driver
     exe_base = Path(str(cmd[0])).name.lower()
-    if exe_base == "pi" or "--provider" in cmd or (
+    has_provider_flag = any(
+        str(tok) == "--provider" or str(tok).startswith("--provider=") for tok in cmd
+    )
+    if exe_base == "pi" or has_provider_flag or (
         "--mode" in cmd and _extract_flag_arg(cmd, "--mode").lower() == "json"
     ):
         return "pi"
     if "agy" in exe_base or "--output-format" in cmd or "--disable-slash-commands" in cmd:
         return "agy"
     return default_driver
+
+
+def _check_forbidden_driver_cmd(base_cmd: list[str], *, cmd_driver: str = "agy") -> str | None:
+    """Fail-closed execution guard rejecting Antigravity provider flags and non-allowlisted Pi extensions."""
+    tokens = [str(x) for x in (base_cmd or [])]
+    n = len(tokens)
+    for idx, tok in enumerate(tokens):
+        if tok == "--provider":
+            val = tokens[idx + 1].strip().lower() if idx + 1 < n else ""
+            if val == "antigravity":
+                return "BLOCKED (autoloop-driver-guard): forbidden '--provider antigravity' in serialized command"
+        elif tok.startswith("--provider="):
+            val = tok.split("=", 1)[1].strip().lower()
+            if val == "antigravity":
+                return "BLOCKED (autoloop-driver-guard): forbidden '--provider=antigravity' in serialized command"
+
+        ext_val: str | None = None
+        ext_flag = ""
+        if tok in ("-e", "--extension"):
+            ext_flag = tok
+            ext_val = tokens[idx + 1].strip() if idx + 1 < n else ""
+        elif tok.startswith("-e="):
+            ext_flag = "-e="
+            ext_val = tok.split("=", 1)[1].strip()
+        elif tok.startswith("--extension="):
+            ext_flag = "--extension="
+            ext_val = tok.split("=", 1)[1].strip()
+
+        if ext_val is not None:
+            norm_ext = ext_val.replace("\\", "/")
+            ext_name = Path(norm_ext).name if norm_ext else ""
+            if cmd_driver == "pi":
+                if not ext_val or ext_name != "pi_readonly_guard.ts":
+                    return (
+                        f"BLOCKED (autoloop-driver-guard): non-allowlisted Pi extension "
+                        f"{ext_flag} {ext_val!r} (only pi_readonly_guard.ts is permitted)"
+                    )
+            elif ext_name != "pi_readonly_guard.ts" and "pi-antigravity" in norm_ext.lower():
+                return (
+                    f"BLOCKED (autoloop-driver-guard): forbidden third-party extension "
+                    f"{ext_flag} {ext_val!r} in serialized command"
+                )
+    return None
 
 
 def _extract_cmd_spec(cmd: list[str], default_driver: str = "agy") -> dict[str, str]:
@@ -2158,6 +2204,9 @@ def launch(batch, a, run, attempt, resume, ev):
     ) -> tuple[list[str], str, Path | None, dict[str, str], str | None, str | None]:
         """Build a driver-specific command with dynamic {READ_TOOL} rendering, file-backed Pi stdin, and cross-driver session reset."""
         cmd_driver = _infer_cmd_driver(base_cmd, default_driver=default_driver)
+        forbid_err = _check_forbidden_driver_cmd(base_cmd, cmd_driver=cmd_driver)
+        if forbid_err is not None:
+            return list(base_cmd), cmd_driver, None, {}, None, forbid_err
         rendered_prompt = _render_driver_prompt(role_prompt, cmd_driver)
         reset_reason: str | None = None
         effective_resume = role_resume
@@ -2246,8 +2295,9 @@ def launch(batch, a, run, attempt, resume, ev):
                 prompt_artifact_dir=artifact_dir,
                 prompt_tag=f"{role_label}_attempt{attempt_num}",
             )
-            executed_drivers_set.add(_driver_to_product(cmd_drv))
             if pre_err is not None:
+                stderr_file.parent.mkdir(parents=True, exist_ok=True)
+                stderr_file.write_text(pre_err + "\n", encoding="utf-8")
                 err_cls = _classify_invocation_error(
                     r_code=4, stderr_text=pre_err, ok_resp=False, resp_err=pre_err
                 )
@@ -2265,7 +2315,9 @@ def launch(batch, a, run, attempt, resume, ev):
                 if reset_rsn:
                     att_entry["session_reset_reason"] = reset_rsn
                 attempts_log.append(att_entry)
-                return 4, None, False, [], pre_err, False, "", pre_err, err_cls, built_cmd, spec, reset_rsn
+                return 4, None, False, [], pre_err, False, "", pre_err, err_cls, built_cmd, spec, reset_rsn, True
+
+            executed_drivers_set.add(_driver_to_product(cmd_drv))
 
             t_sec = pi_timeout_sec if cmd_drv == "pi" else None
             r_code, r_sess, r_started, r_lines, r_err = _run_cli_cmd(
@@ -2317,11 +2369,11 @@ def launch(batch, a, run, attempt, resume, ev):
             if reset_rsn:
                 att_entry["session_reset_reason"] = reset_rsn
             attempts_log.append(att_entry)
-            return r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err, err_cls, built_cmd, spec, reset_rsn
+            return r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err, err_cls, built_cmd, spec, reset_rsn, False
 
         (
             r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err,
-            err_cls, used_cmd, used_spec, used_reset_reason,
+            err_cls, used_cmd, used_spec, used_reset_reason, final_preflight_blocked,
         ) = _run_one(primary_base_cmd, role_prompt, role_resume, role_resume_driver, 1, False)
         any_started = bool(r_started)
         used_base = list(primary_base_cmd)
@@ -2358,7 +2410,7 @@ def launch(batch, a, run, attempt, resume, ev):
                 fb_reset = "driver_switch" if not fb_same_driver else None
                 (
                     r_code, parsed_sess, r_started, r_lines, r_err, ok_resp, resp_text, resp_err,
-                    err_cls, used_cmd, used_spec, sub_reset,
+                    err_cls, used_cmd, used_spec, sub_reset, final_preflight_blocked,
                 ) = _run_one(chosen_fb_base, fb_prompt_eff, fb_resume, fb_resume_drv, 2, True)
                 r_started = any_started or bool(r_started)
                 if fb_reset and attempts_log:
@@ -2383,6 +2435,7 @@ def launch(batch, a, run, attempt, resume, ev):
             "used_base": used_base,
             "used_spec": used_spec,
             "used_fb": used_fb,
+            "final_preflight_blocked": final_preflight_blocked,
             "attempts": attempts_log,
             "session_reset_reason": used_reset_reason,
         }
@@ -2527,10 +2580,12 @@ def launch(batch, a, run, attempt, resume, ev):
             used_spec = res["used_spec"]
             used_fb = res["used_fb"]
             (pre_mr_dir / f"{role}.exit").write_text(f"{r_code}\n", encoding="utf-8")
+            preflight_blocked = bool(res.get("final_preflight_blocked"))
             with last_role_argv_lock:
-                if used_fb:
+                if used_fb and not preflight_blocked:
                     role_effective_base[role_root] = list(res["used_base"])
-                role_session_driver[role_root] = used_spec["driver"]
+                if not preflight_blocked:
+                    role_session_driver[role_root] = used_spec["driver"]
                 if parsed_sess:
                     role_session_to_driver[parsed_sess] = used_spec["driver"]
                 prev_rm = role_models.get(role_root)
@@ -2550,9 +2605,9 @@ def launch(batch, a, run, attempt, resume, ev):
                     "effective_spec": {k: used_spec[k] for k in ("driver", "provider", "model", "effort")},
                     "attempts": prev_attempts,
                 }
-                if is_arbiter or not last_role_argv:
+                if not preflight_blocked and (is_arbiter or not last_role_argv):
                     last_role_argv = list(used_cmd)
-                if is_arbiter:
+                if is_arbiter and not preflight_blocked:
                     final_driver = used_spec["driver"]
                     session_driver = used_spec["driver"]
             if r_code != 0:
@@ -2585,7 +2640,13 @@ def launch(batch, a, run, attempt, resume, ev):
             signal.signal(signal.SIGTERM, prev_dual_sigterm)
 
         # Keep attempt-1/cli.argv.json and cli.exit populated for Review Model Router & existing telemetry
-        summary_argv = last_role_argv or list(arbiter_base_cmd)
+        arbiter_drv = _infer_cmd_driver(arbiter_base_cmd, default_driver=default_driver)
+        safe_arbiter_fallback = (
+            []
+            if _check_forbidden_driver_cmd(arbiter_base_cmd, cmd_driver=arbiter_drv) is not None
+            else list(arbiter_base_cmd)
+        )
+        summary_argv = last_role_argv or safe_arbiter_fallback
         (raw / "cli.argv.json").write_text(json.dumps(summary_argv, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         code = int(dual_res.get("cli_code") or 0)
         err = str(dual_res.get("cli_err") or "")

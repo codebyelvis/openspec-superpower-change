@@ -112,6 +112,78 @@ class ModelSpecAndDriverBuilderTests(unittest.TestCase):
         self.assertEqual(pi_cmd[pi_cmd.index("--model") + 1], "gpt-6.3")
         self.assertEqual(pi_cmd[pi_cmd.index("--thinking") + 1], "high")
 
+    def test_build_pi_cmd_rejects_antigravity_and_removes_third_party_ext(self):
+        # SEC-01 / SEC-02: PI_ANTIGRAVITY_EXT deleted; build_pi_cmd refuses Antigravity, case variants, and bare specs
+        self.assertFalse(hasattr(ctl, "PI_ANTIGRAVITY_EXT"))
+        for bad_spec in (
+            "antigravity/gemini-4-neon:xhigh",
+            "ANTIGRAVITY/gemini-4-neon:high",
+            "AntiGravity/gemini-4-carbon:medium",
+            "gemini-4-neon-high",
+        ):
+            with self.subTest(bad_spec=bad_spec):
+                with self.assertRaises(ValueError):
+                    ctl.build_pi_cmd(bad_spec)
+
+        # SEC-03: normal AGY routing via build_role_cmd stays intact
+        agy_cmd, agy_spec = ctl.build_role_cmd("antigravity/gemini-4-neon:xhigh")
+        self.assertEqual(agy_spec["driver"], "agy")
+        self.assertIn("--output-format", agy_cmd)
+        self.assertIn("stream-json", agy_cmd)
+        self.assertIn("--disable-slash-commands", agy_cmd)
+        self.assertIn("gemini-4-neon-xhigh", agy_cmd)
+
+        # SEC-04: normal Pi provider mounts ONLY pi_readonly_guard.ts with all L0 flags
+        pi_cmd = ctl.build_pi_cmd("openai-codex/gpt-6.3:high")
+        ext_vals = [pi_cmd[i + 1] for i in range(len(pi_cmd) - 1) if pi_cmd[i] == "-e"]
+        self.assertEqual(len(ext_vals), 1)
+        self.assertTrue(ext_vals[0].endswith("pi_readonly_guard.ts"))
+        for req_flag in ("--no-mcp", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates"):
+            self.assertIn(req_flag, pi_cmd)
+        self.assertEqual(pi_cmd[pi_cmd.index("--tools") + 1], "read")
+
+    def test_forbidden_driver_cmd_helper_and_guard_precedence(self):
+        # SEC-05 / SEC-06 / SEC-08 / SEC-09: provider & closed extension allowlist checks
+        self.assertEqual(
+            gov._infer_cmd_driver(["/custom/wrapper", "--provider=Antigravity", "--model", "gemini-4-neon"]),
+            "pi",
+        )
+        blocked_cases = [
+            (["pi", "--provider", "antigravity", "--model", "gemini-4-neon"], "pi"),
+            (["pi", "--provider=Antigravity", "--model", "gemini-4-neon"], "pi"),
+            (["/custom/wrapper", "--provider", "openai-codex", "--provider", "ANTIGRAVITY", "--model", "m"], "pi"),
+            (["/custom/wrapper", "--provider", "openai-codex", "--provider=antigravity", "--model", "m"], "pi"),
+            (["pi", "-e", "/Users/u/.pi/agent/npm/node_modules/pi-antigravity/src/index.ts", "--provider", "openai-codex"], "pi"),
+            (["pi", "--extension", "pi-antigravity-fork", "--provider", "openai-codex"], "pi"),
+            (["pi", "-e=npm:pi-antigravity", "--provider", "openai-codex"], "pi"),
+            (["pi", "--extension=/tmp/evil.ts", "--provider", "openai-codex"], "pi"),
+            (["pi", "--provider", "openai-codex", "-e"], "pi"),
+            (["pi", "--provider", "openai-codex", "--extension="], "pi"),
+            (["/custom/agy-wrapper", "-e", "/opt/pi-antigravity/src/index.ts", "--model", "gemini-4-neon"], "agy"),
+        ]
+        for argv, drv in blocked_cases:
+            with self.subTest(argv=argv):
+                err = gov._check_forbidden_driver_cmd(argv, cmd_driver=drv)
+                self.assertIsNotNone(err, f"Expected guard block for {argv}")
+                self.assertIn("BLOCKED (autoloop-driver-guard):", err)
+                # SEC-09: guard_denied must beat MODEL_FALLBACK_ERR_RE even if 429/model not found co-occur
+                cls = gov._classify_invocation_error(
+                    r_code=4,
+                    stderr_text=f"HTTP 429 RESOURCE_EXHAUSTED\n{err}",
+                    ok_resp=False,
+                    resp_err="model not found",
+                )
+                self.assertEqual(cls, "guard_denied")
+
+        allowed_cases = [
+            (["pi", "--no-extensions", "-e", "/tmp/test-pi-antigravity/pi_readonly_guard.ts", "--provider", "openai-codex", "--model", "gpt-6.3"], "pi"),
+            (["agy-readonly-review", "--model", "gemini-4-neon-xhigh", "--output-format", "stream-json"], "agy"),
+            (["/custom/agy-wrapper", "-e", "extra-arg", "--model", "gemini-4-neon-xhigh"], "agy"),
+        ]
+        for argv, drv in allowed_cases:
+            with self.subTest(allowed=argv):
+                self.assertIsNone(gov._check_forbidden_driver_cmd(argv, cmd_driver=drv))
+
         # Stale PLUG_DIR copy must NEVER override newer workspace source asset
         with tempfile.TemporaryDirectory() as tmp_plug:
             stale_plug = Path(tmp_plug)
@@ -1074,6 +1146,237 @@ sys.exit(1)
             self.assertTrue((ev2 / "report-abort.md").is_file(), "started=True from attempt 1 must preserve report-abort.md")
             self.assertIn("BLOCKED", (ev2 / "report-abort.md").read_text(encoding="utf-8"))
 
+    def test_legacy_batch_forbidden_commands_blocked_across_primary_escalated_fallback_and_dual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "repo"
+            _init_temp_git_repo(repo)
+            req = root / "req.md"
+            req.write_text("# Req\n- update run()\n", encoding="utf-8")
+
+            forbidden_marker = root / "forbidden_ran.txt"
+            fb_marker = root / "fallback_ran.txt"
+
+            mock_forbidden = _write_exec(
+                root / "pi",
+                f"""#!{sys.executable}
+from pathlib import Path
+import sys
+Path({str(forbidden_marker)!r}).write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+sys.stderr.write("HTTP 429 RESOURCE_EXHAUSTED\\n")
+sys.exit(1)
+""",
+            )
+            mock_fb_ok = _write_exec(
+                root / "agy-fb",
+                f"""#!{sys.executable}
+from pathlib import Path
+import json, sys
+Path({str(fb_marker)!r}).write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+print(json.dumps({{"event": "init", "conversation_id": "fb-1"}}))
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "conversation_id": "fb-1", "response": "AUTOLOOP_VERDICT: PASS\\n0 阻塞发现"}}}}))
+""",
+            )
+
+            # 1) SEC-05/08/09: Primary with --provider=Antigravity -> blocked pre-launch, exit 4, no fallback, no receipt
+            batch_prov = {
+                "batch_id": "b-legacy-prov",
+                "mode": "pi-accept",
+                "reviewer_driver": "pi",
+                "review_profile": "fast",
+                "verify_cwd": str(repo),
+                "verify_command": "python3 -c 'print(\"Ran 1 test\\nOK\")'",
+                "capture_git_diff": True,
+                "ledger_dir": str(root / "ledger1"),
+                "evidence_dir": str(root / "ev1"),
+                "stop_cmd": ["true"],
+                "pi_cmd": [str(mock_forbidden), "-p", "--mode", "json", "--provider=Antigravity", "--model", "gemini-4-neon"],
+                "fallback_pi_cmd": [str(mock_fb_ok), "--model", "gemini-4-neon-xhigh", "--output-format", "stream-json"],
+                "pi_prompt": "check {READ_TOOL}",
+            }
+            p1, ev1 = self._run_gov(batch_prov, repo, "201")
+            self.assertEqual(p1.returncode, 4, p1.stdout + p1.stderr)
+            self.assertFalse(forbidden_marker.exists(), "Forbidden primary command must NEVER be launched")
+            self.assertFalse(fb_marker.exists(), "guard_denied must NEVER trigger fallback")
+            self.assertFalse((ev1 / "receipt.json").exists())
+            self.assertIn("BLOCKED (autoloop-driver-guard):", p1.stderr)
+            self.assertIn("BLOCKED (autoloop-driver-guard):", (ev1 / "attempt-1" / "cli.stderr").read_text(encoding="utf-8"))
+
+            # 2) SEC-06: Primary with third-party pi-antigravity extension -> blocked pre-launch
+            batch_ext = dict(
+                batch_prov,
+                batch_id="b-legacy-ext",
+                ledger_dir=str(root / "ledger2"),
+                evidence_dir=str(root / "ev2"),
+                pi_cmd=[
+                    str(mock_forbidden), "-p", "--mode", "json",
+                    "--no-extensions", "-e", "/Users/u/.pi/agent/npm/node_modules/pi-antigravity/src/index.ts",
+                    "--provider", "openai-codex", "--model", "gpt-6.3",
+                ],
+            )
+            p2, ev2 = self._run_gov(batch_ext, repo, "202")
+            self.assertEqual(p2.returncode, 4, p2.stdout + p2.stderr)
+            self.assertFalse(forbidden_marker.exists(), "Forbidden extension command must NEVER be launched")
+            self.assertFalse(fb_marker.exists())
+            self.assertFalse((ev2 / "receipt.json").exists())
+            self.assertIn("BLOCKED (autoloop-driver-guard):", p2.stderr)
+
+            # 3) Escalated fast command with repeated --provider flags -> blocked pre-launch
+            batch_esc = dict(
+                batch_prov,
+                batch_id="b-legacy-esc",
+                require_real_chain=True,
+                ledger_dir=str(root / "ledger3"),
+                evidence_dir=str(root / "ev3"),
+                pi_cmd=[str(mock_fb_ok), "--model", "gemini-4-carbon-medium", "--output-format", "stream-json"],
+                escalated_pi_cmd=[
+                    str(mock_forbidden), "-p", "--mode", "json",
+                    "--provider", "openai-codex", "--provider", "antigravity", "--model", "gemini-4-neon",
+                ],
+            )
+            p3, ev3 = self._run_gov(batch_esc, repo, "203")
+            self.assertEqual(p3.returncode, 4, p3.stdout + p3.stderr)
+            self.assertFalse(forbidden_marker.exists(), "Forbidden escalated command must NEVER be launched")
+            self.assertFalse(fb_marker.exists())
+            self.assertFalse((ev3 / "receipt.json").exists())
+
+            # 4) SEC-07: Started primary hits 429, fallback_pi_cmd is forbidden -> fallback NOT launched, started=True preserved -> report-abort.md
+            mock_primary_started_429 = _write_exec(
+                root / "agy-429-started",
+                f"""#!{sys.executable}
+import json, sys
+print(json.dumps({{"event": "init", "conversation_id": "conv-start-429"}}), flush=True)
+sys.stderr.write("HTTP 429 RESOURCE_EXHAUSTED\\n")
+sys.exit(1)
+""",
+            )
+            batch_fb_forbid = dict(
+                batch_prov,
+                batch_id="b-legacy-fb-forbid",
+                reviewer_driver="agy",
+                ledger_dir=str(root / "ledger4"),
+                evidence_dir=str(root / "ev4"),
+                pi_cmd=[str(mock_primary_started_429), "--model", "claude-sonnet-5-5-high", "--output-format", "stream-json"],
+                fallback_pi_cmd=[str(mock_forbidden), "-p", "--mode", "json", "--provider", "antigravity", "--model", "gemini-4-neon"],
+            )
+            p4, ev4 = self._run_gov(batch_fb_forbid, repo, "204")
+            self.assertEqual(p4.returncode, 0, p4.stdout + p4.stderr)
+            self.assertFalse(forbidden_marker.exists(), "Forbidden fallback command must NEVER be launched")
+            self.assertFalse((ev4 / "receipt.json").exists())
+            abort4 = (ev4 / "report-abort.md").read_text(encoding="utf-8")
+            self.assertIn("BLOCKED (autoloop-driver-guard):", abort4)
+
+            # 5) P2-1 regression: Started primary hits 429, non-guard fallback fails BEFORE init -> started=True preserved -> report-abort.md
+            mock_fb_die_early = _write_exec(
+                root / "agy-die-early",
+                f"""#!{sys.executable}
+import sys
+sys.stderr.write("fatal startup error\\n")
+sys.exit(2)
+""",
+            )
+            batch_fb_early = dict(
+                batch_fb_forbid,
+                batch_id="b-fb-die-early",
+                ledger_dir=str(root / "ledger5"),
+                evidence_dir=str(root / "ev5"),
+                fallback_pi_cmd=[str(mock_fb_die_early), "--model", "gemini-4-neon-xhigh", "--output-format", "stream-json"],
+            )
+            p5, ev5 = self._run_gov(batch_fb_early, repo, "205")
+            self.assertEqual(p5.returncode, 0, p5.stdout + p5.stderr)
+            self.assertFalse((ev5 / "receipt.json").exists())
+            self.assertTrue((ev5 / "report-abort.md").is_file(), "Started primary + early-failing fallback must abort instead of dropping started=True")
+
+            # 6) Dual pre-mr: all roles forbidden -> exit 4, zero launches, cli.argv.json does not dump forbidden arbiter cmd
+            batch_dual_all_bad = {
+                "batch_id": "b-dual-all-forbid",
+                "mode": "pi-accept",
+                "reviewer_driver": "pi",
+                "review_profile": "pre-mr",
+                "pre_mr_mode": "dual",
+                "base_ref": "main",
+                "pre_mr_engine": str(REPO_ROOT / "scripts" / "pre_mr_review.py"),
+                "req_path": str(req),
+                "accept_text": "run() returns 2",
+                "verify_cwd": str(repo),
+                "verify_command": "python3 -c 'print(\"Ran 1 test\\nOK\")'",
+                "capture_git_diff": True,
+                "ledger_dir": str(root / "ledger6"),
+                "evidence_dir": str(root / "ev6"),
+                "stop_cmd": ["true"],
+                "pi_cmd": [str(mock_forbidden), "-p", "--mode", "json", "--provider", "antigravity", "--model", "gemini-4-neon"],
+                "pre_mr_reviewer_a_pi_cmd": [str(mock_forbidden), "-p", "--mode", "json", "--provider", "antigravity", "--model", "gemini-4-neon"],
+                "pre_mr_reviewer_b_pi_cmd": [str(mock_forbidden), "-p", "--mode", "json", "-e", "/tmp/pi-antigravity-fork/index.ts", "--provider", "openai-codex", "--model", "gpt-6.3"],
+                "pre_mr_arbiter_pi_cmd": [str(mock_forbidden), "-p", "--mode", "json", "--provider=Antigravity", "--model", "gemini-4-neon"],
+                "fallback_pi_cmd": [str(mock_fb_ok), "--model", "gemini-4-neon-xhigh", "--output-format", "stream-json"],
+                "pi_prompt": "check {READ_TOOL}",
+            }
+            p6, ev6 = self._run_gov(batch_dual_all_bad, repo, "206")
+            self.assertEqual(p6.returncode, 4, p6.stdout + p6.stderr)
+            self.assertFalse(forbidden_marker.exists())
+            self.assertFalse(fb_marker.exists())
+            self.assertFalse((ev6 / "receipt.json").exists())
+            self.assertIn("BLOCKED (autoloop-driver-guard):", p6.stderr)
+            cli_argv6 = json.loads((ev6 / "attempt-1" / "cli.argv.json").read_text(encoding="utf-8"))
+            self.assertEqual(cli_argv6, [], "Blocked arbiter command must not be written into cli.argv.json as executed")
+
+            # 7) Dual pre-mr: reviewer_a runs AGY (started=True), reviewer_b has forbidden extension -> abort report, reviewer_b never launched, cli.argv.json keeps only reviewer_a
+            mock_agy_rev_a = _write_exec(
+                root / "agy-rev-a",
+                f"""#!{sys.executable}
+import json, sys
+print(json.dumps({{"event": "init", "conversation_id": "conv-a-ok"}}), flush=True)
+payload = {{
+    "role": "reviewer_a",
+    "reviewed_files": ["src/app.py"],
+    "fact_sources_checked": ["src/app.py"],
+    "behavior_groups": [{{"name": "g1", "changed_files": ["src/app.py"], "invariants": ["ok"], "safety": ["ok"], "liveness": ["ok"], "post_fix_counterfactuals": ["ok"]}}],
+    "axes": {{"spec": ["ok"], "standards": ["ok"], "systemic": ["ok"]}},
+    "candidates": [],
+}}
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "conversation_id": "conv-a-ok", "response": "```json\\n" + json.dumps(payload) + "\\n```"}}}}))
+""",
+            )
+            batch_dual_mixed_bad = dict(
+                batch_dual_all_bad,
+                batch_id="b-dual-revb-forbid",
+                ledger_dir=str(root / "ledger7"),
+                evidence_dir=str(root / "ev7"),
+                pre_mr_reviewer_a_pi_cmd=[str(mock_agy_rev_a), "--model", "gemini-4-neon-high", "--output-format", "stream-json"],
+                pre_mr_arbiter_pi_cmd=[str(mock_agy_rev_a), "--model", "gemini-4-neon-xhigh", "--output-format", "stream-json"],
+            )
+            p7, ev7 = self._run_gov(batch_dual_mixed_bad, repo, "207")
+            self.assertEqual(p7.returncode, 0, p7.stdout + p7.stderr)
+            self.assertFalse(forbidden_marker.exists(), "Forbidden reviewer_b must NEVER be launched")
+            self.assertFalse(fb_marker.exists())
+            self.assertFalse((ev7 / "receipt.json").exists())
+            abort7 = (ev7 / "report-abort.md").read_text(encoding="utf-8")
+            self.assertIn("BLOCKED (autoloop-driver-guard):", abort7)
+            cli_argv7 = json.loads((ev7 / "attempt-1" / "cli.argv.json").read_text(encoding="utf-8"))
+            self.assertIn("gemini-4-neon-high", cli_argv7)
+            self.assertNotIn("pi-antigravity-fork", " ".join(cli_argv7))
+
+            # 8) P2-1 regression: Dual pre-mr where started primary (reviewer_a) hits 429 and fallback_pi_cmd is forbidden;
+            # fallback must NEVER launch, report-abort.md written, and cli.argv.json must NOT contain the forbidden fallback argv.
+            batch_dual_started_fb_forbid = dict(
+                batch_dual_all_bad,
+                batch_id="b-dual-started-fb-forbid",
+                ledger_dir=str(root / "ledger8"),
+                evidence_dir=str(root / "ev8"),
+                pi_cmd=[str(mock_primary_started_429), "--model", "claude-sonnet-5-5-high", "--output-format", "stream-json"],
+                pre_mr_reviewer_a_pi_cmd=[str(mock_primary_started_429), "--model", "claude-sonnet-5-5-high", "--output-format", "stream-json"],
+                pre_mr_reviewer_b_pi_cmd=[str(mock_agy_rev_a), "--model", "gemini-4-neon-high", "--output-format", "stream-json"],
+                pre_mr_arbiter_pi_cmd=[str(mock_agy_rev_a), "--model", "gemini-4-neon-xhigh", "--output-format", "stream-json"],
+                fallback_pi_cmd=[str(mock_forbidden), "-p", "--mode", "json", "--provider", "antigravity", "--model", "gemini-4-neon"],
+            )
+            p8, ev8 = self._run_gov(batch_dual_started_fb_forbid, repo, "208")
+            self.assertEqual(p8.returncode, 0, p8.stdout + p8.stderr)
+            self.assertFalse(forbidden_marker.exists(), "Dual forbidden fallback must NEVER be launched")
+            self.assertFalse((ev8 / "receipt.json").exists())
+            abort8 = (ev8 / "report-abort.md").read_text(encoding="utf-8")
+            self.assertIn("BLOCKED (autoloop-driver-guard):", abort8)
+            cli_argv8 = json.loads((ev8 / "attempt-1" / "cli.argv.json").read_text(encoding="utf-8"))
+            self.assertNotIn("antigravity", " ".join(cli_argv8).lower())
 
 
 if __name__ == "__main__":

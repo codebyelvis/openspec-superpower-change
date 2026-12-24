@@ -176,7 +176,6 @@ AI_APP_WORKBENCH_REQ_DIR = _resolve_ai_app_req_dir()
 NODE_BIN = _resolve_node_bin()
 AL_CMD = [NODE_BIN, "--disable-warning=ExperimentalWarning", str(AL_HOME / "app/bin/agent-autoloop.ts")]
 PI_BIN = (os.environ.get("AUTOLOOP_PI_BIN") or "").strip() or shutil.which("pi") or str(Path.home() / ".local" / "bin" / "pi")
-PI_ANTIGRAVITY_EXT = Path.home() / ".pi/agent/npm/node_modules/pi-antigravity/src/index.ts"
 AGY_REVIEW_BIN = Path(
     (os.environ.get("AUTOLOOP_AGY_REVIEW_BIN") or "").strip()
     or shutil.which("agy-readonly-review")
@@ -1639,6 +1638,8 @@ def parse_model_spec(raw_spec: str) -> dict[str, str]:
 
 def build_pi_cmd(model_spec: str) -> list[str]:
     parsed = parse_model_spec(model_spec)
+    if parsed["driver"] != "pi":
+        raise ValueError(f"build_pi_cmd refuses Antigravity model: {model_spec!r}")
     provider = parsed["provider"]
     model = parsed["model"]
     thinking = parsed["effort"] or ("low" if "flash" in model.lower() else "medium")
@@ -1654,8 +1655,6 @@ def build_pi_cmd(model_spec: str) -> list[str]:
         "--append-system-prompt", PI_APPEND_SYSTEM_PROMPT,
         "--tools", "read",
     ]
-    if provider == "antigravity" and PI_ANTIGRAVITY_EXT.is_file():
-        cmd += ["-e", str(PI_ANTIGRAVITY_EXT)]
     cmd += ["--provider", provider, "--model", model]
     return cmd
 
@@ -2025,8 +2024,8 @@ def cmd_run(args) -> int:
             "严禁尝试任何写操作；仅使用只读文件读取工具（{READ_TOOL}）检查以下材料：\n"
             f"1. 需求文档：`{req_path}`\n"
             f"2. 验收标准：{accept_text}\n"
-            "3. 固定验证命令执行结果：`{RAW}/verify.exit`、`{RAW}/verify.stdout`、`{RAW}/verify.stderr`\n"
-            "4. Git 基线与净变更证据：`{RAW}/git.meta.json`、`{RAW}/git.status.txt`、`{RAW}/git.changed_files.txt`、`{RAW}/git.branch_diff.patch`、`{RAW}/git.working_diff.patch`、`{RAW}/git.log.txt`（及若存在的 `{RAW}/commit_check.json`，项目根目录 `{CWD}`）\n"
+            "3. 固定验证命令执行结果：`{RAW}/verify.exit`、`{RAW}/verify.stdout`、`{RAW}/verify.stderr`（验证日志优先分段核查退出码、结果汇总及失败上下文，证据不足时继续读取原文；不得凭摘要、局部片段或退出码单独判定 PASS，且不得削弱真实链路核验）\n"
+            "4. Git 基线与净变更证据：`{RAW}/git.meta.json`、`{RAW}/git.status.txt`、`{RAW}/git.changed_files.txt`、`{RAW}/git.branch_diff.patch`、`{RAW}/git.working_diff.patch`、`{RAW}/git.log.txt`（及若存在的 `{RAW}/commit_check.json`，项目根目录 `{CWD}`；补丁优先读取与当前变更范围对应的文件，避免重复全文读取等价副本）\n"
             f"5. 条件猎杀清单：`{HUNT_REF}`\n\n"
             "判定规则：\n"
             "- 判定输出格式（机器解析硬约束，本回执豁免聊天首行模型声明）：第 1 行必须直接且仅输出 `AUTOLOOP_VERDICT: PASS` 或 `AUTOLOOP_VERDICT: FAIL`；第 2 行起输出 Findings First（无阻塞写 `0 阻塞发现`）、`hunt:` 适用性摘要及 3 行内验证摘要。\n"
@@ -2042,8 +2041,8 @@ def cmd_run(args) -> int:
             "严禁尝试任何写操作；仅使用只读文件读取工具（{READ_TOOL}）检查以下材料：\n"
             f"1. 需求文档：`{req_path}`\n"
             f"2. 验收标准：{accept_text}\n"
-            "3. 固定验证命令执行结果：`{RAW}/verify.exit`、`{RAW}/verify.stdout`、`{RAW}/verify.stderr`\n"
-            "4. 当前工作区与分支变更快照：`{RAW}/git.meta.json`、`{RAW}/git.status.txt`、`{RAW}/git.changed_files.txt`、`{RAW}/git.branch_diff.patch`、`{RAW}/git.working_diff.patch`、`{RAW}/git.log.txt`、`{RAW}/git.diff.patch`（项目根目录 `{CWD}`）\n\n"
+            "3. 固定验证命令执行结果：`{RAW}/verify.exit`、`{RAW}/verify.stdout`、`{RAW}/verify.stderr`（验证日志优先分段核查退出码、结果汇总及失败上下文，证据不足时继续读取原文；不得凭摘要、局部片段或退出码单独判定 PASS，且不得削弱真实链路核验）\n"
+            "4. 当前工作区与分支变更快照：`{RAW}/git.meta.json`、`{RAW}/git.status.txt`、`{RAW}/git.changed_files.txt`、`{RAW}/git.branch_diff.patch`、`{RAW}/git.working_diff.patch`、`{RAW}/git.log.txt`、`{RAW}/git.diff.patch`（项目根目录 `{CWD}`；补丁优先读取与当前变更范围对应的文件，避免重复全文读取等价副本）\n\n"
             "判定规则：\n"
             "- 判定输出格式（机器解析硬约束，本回执豁免聊天首行模型声明）：第 1 行必须直接且仅输出 `AUTOLOOP_VERDICT: PASS` 或 `AUTOLOOP_VERDICT: FAIL`；第 2 行起输出 Findings First（无阻塞问题写 `0 阻塞发现`；有阻塞问题逐条给出准确 `path:line`、根因与边界内彻底修复建议）以及 3 行内验证摘要。\n"
             "- 若 `git.meta.json` 显示补丁截断（`truncated=true`），或工作区干净却基线未解析/无可见分支提交 Diff，不得输出 `PASS`。\n"

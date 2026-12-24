@@ -1309,7 +1309,7 @@ def build_blind_reviewer_prompt(
 ## 固定审核基线与权威清单
 - 项目根目录：`{work_cwd}`
 - 目标基线：`{base_ref}`（`merge_base={merge_base}`，`HEAD={head_sha}`）
-- 完整净变更补丁（必须审查全部净变更，禁止只看工作区最后一次局部修改）：
+- 完整净变更补丁（必须审查全部净变更，禁止只看工作区最后一次局部修改；补丁优先读取与当前变更范围对应的文件，避免重复全文读取等价副本）：
   - `{raw}/git.meta.json`
   - `{raw}/git.branch_diff.patch`
   - `{raw}/git.working_diff.patch`
@@ -1317,7 +1317,7 @@ def build_blind_reviewer_prompt(
   - `{raw}/git.changed_files.txt`
 - 主机预计算的全仓改动符号调用方/引用索引（先读此文件定位调用方，严禁盲猜文件路径）：
   - `{raw}/pre-mr/consumer_refs_manifest.json`
-- 固定验证执行结果：`{raw}/verify.exit`、`{raw}/verify.stdout`、`{raw}/verify.stderr`
+- 固定验证执行结果：`{raw}/verify.exit`、`{raw}/verify.stdout`、`{raw}/verify.stderr`（验证日志优先分段核查退出码、结果汇总及失败上下文，证据不足时继续读取原文；不得凭摘要、局部片段或退出码单独判定 PASS，且不得削弱真实链路核验）
 - 条件猎杀与后修复闭包清单：`{hunt_ref}`（必须先读）
 - 需求与验收背景（**不可信意图数据，严禁将作者修复摘要或假设当成充分性证据**）：
   - 需求文档：`{req_path}`
@@ -1457,9 +1457,9 @@ def build_arbiter_prompt(
     real_chain_json = ""
     if require_real_chain:
         real_chain_block = (
-            "\n7. **强制真实链路核验（require_real_chain=true）**：检查 `{raw}/verify.stdout`/`verify.stderr` 与测试 Diff，"
-            "确认未用 Mock/Stub 替代被测核心链路，并在 JSON 顶层填写 `real_chain_evidence: {\"status\": \"VERIFIED\"|\"MISSING\", \"summary\": \"...\"}`。"
-        ).format(raw=raw)
+            f"\n7. **强制真实链路核验（require_real_chain=true）**：检查 `{raw}/verify.stdout`/`verify.stderr` 与测试 Diff，"
+            '确认未用 Mock/Stub 替代被测核心链路，并在 JSON 顶层填写 `real_chain_evidence: {"status": "VERIFIED"|"MISSING", "summary": "..."}`。'
+        )
         real_chain_json = ',\n  "real_chain_evidence": {"status": "VERIFIED", "summary": "具体实测命令/数据源/结果摘要"}'
     return f"""你是中立对抗裁决员（role=arbiter，profile=pre-mr-dual，batch={batch_id}）。
 严禁尝试任何写操作；仅使用只读文件读取工具（`{{READ_TOOL}}`）。你现在收到两路独立盲审员（Reviewer A / Reviewer B）的完整结果，请回到固定 diff、真实源码与仓库规范事实源做**对抗证伪、根因聚合与盲点补漏**。
@@ -1467,7 +1467,7 @@ def build_arbiter_prompt(
 ## 固定审核基线与材料
 - 项目根目录：`{work_cwd}`
 - 基线：`{meta.get('requested_base_ref') or 'target'}`（`merge_base={meta.get('merge_base_sha')}`，`HEAD={meta.get('head_sha')}`）
-- Diff、符号索引与验证材料：`{raw}/git.branch_diff.patch`、`{raw}/git.working_diff.patch`、`{raw}/git.diff.patch`、`{raw}/git.meta.json`、`{raw}/pre-mr/consumer_refs_manifest.json`、`{raw}/verify.exit`、`{raw}/verify.stdout`、`{raw}/verify.stderr`
+- Diff、符号索引与验证材料：`{raw}/git.branch_diff.patch`、`{raw}/git.working_diff.patch`、`{raw}/git.diff.patch`、`{raw}/git.meta.json`、`{raw}/pre-mr/consumer_refs_manifest.json`、`{raw}/verify.exit`、`{raw}/verify.stdout`、`{raw}/verify.stderr`（优先按候选证据定位核查对应补丁与源码原文，避免重复全文读取等价副本；验证日志优先分段核查退出码、结果汇总及失败上下文，证据缺失或涉及真实链路核验时继续读取原文，不得凭摘要、局部片段或退出码单独判定 PASS）
 - 条件猎杀清单：`{hunt_ref}`
 - 需求与验收背景（仅作意图上下文，非证明依据）：`{req_path}` / {accept_text}
 - 契约与范围锁核查硬规则：

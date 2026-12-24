@@ -956,6 +956,256 @@ class PreMrReviewUnitTests(unittest.TestCase):
             rc4 = json.loads((ev4 / "run-914" / "receipt.json").read_text(encoding="utf-8"))
             self.assertEqual(rc4["verdict"], "PASS")
 
+    def test_bounded_evidence_reading_prompts_and_raw_gates_without_summary_files(self) -> None:
+        # LOG-04 / GOV-05: Check all 4 review prompts retain raw paths, role markers, schema, require_real_chain, and bounded reading rules
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            raw = tmp_p / "raw"
+            raw.mkdir()
+            req_p = tmp_p / "req.md"
+            req_p.write_text("# Req\n- fix gateway\n", encoding="utf-8")
+
+            blind_a = pre_mr.build_blind_reviewer_prompt(
+                role="reviewer_a",
+                axis_focus="spec axis",
+                batch_id="b-log-check",
+                raw=raw,
+                work_cwd=tmp_p,
+                req_path=str(req_p),
+                accept_text="all tests pass",
+                hunt_ref="/tmp/hunt.md",
+                changed_files=["src/OrderGateway.java"],
+                repo_context={"instruction_files": [], "fact_source_docs": []},
+                snap_meta={"requested_base_ref": "main", "merge_base_sha": "aaa", "head_sha": "bbb"},
+            )
+            blind_b = pre_mr.build_blind_reviewer_prompt(
+                role="reviewer_b",
+                axis_focus="runtime axis",
+                batch_id="b-log-check",
+                raw=raw,
+                work_cwd=tmp_p,
+                req_path=str(req_p),
+                accept_text="all tests pass",
+                hunt_ref="/tmp/hunt.md",
+                changed_files=["src/OrderGateway.java"],
+                repo_context={"instruction_files": [], "fact_source_docs": []},
+                snap_meta={"requested_base_ref": "main", "merge_base_sha": "aaa", "head_sha": "bbb"},
+            )
+            arb_rc = pre_mr.build_arbiter_prompt(
+                batch_id="b-log-check",
+                raw=raw,
+                work_cwd=tmp_p,
+                req_path=str(req_p),
+                accept_text="all tests pass",
+                hunt_ref="/tmp/hunt.md",
+                changed_files=["src/OrderGateway.java"],
+                repo_context={"instruction_files": [], "fact_source_docs": []},
+                snap_meta={"requested_base_ref": "main", "merge_base_sha": "aaa", "head_sha": "bbb"},
+                reviewer_a=_sample_blind_payload(["src/OrderGateway.java"], []),
+                reviewer_b=_sample_blind_payload(["src/OrderGateway.java"], []),
+                require_real_chain=True,
+            )
+
+            for label, prompt_txt, expected_role in (
+                ("reviewer_a", blind_a, "role=reviewer_a"),
+                ("reviewer_b", blind_b, "role=reviewer_b"),
+                ("arbiter", arb_rc, "role=arbiter"),
+            ):
+                with self.subTest(prompt=label):
+                    self.assertIn(expected_role, prompt_txt)
+                    self.assertIn("{READ_TOOL}", prompt_txt)
+                    for raw_name in (
+                        "verify.exit", "verify.stdout", "verify.stderr",
+                        "git.meta.json", "git.branch_diff.patch", "git.working_diff.patch", "git.diff.patch",
+                        "consumer_refs_manifest.json",
+                    ):
+                        self.assertIn(raw_name, prompt_txt)
+                    self.assertIn("分段", prompt_txt)
+                    self.assertIn("不得凭摘要", prompt_txt)
+                    self.assertNotIn("verify.summary", prompt_txt)
+                    self.assertNotIn("verify.compact.json", prompt_txt)
+            self.assertIn("按候选", arb_rc)
+            self.assertIn("require_real_chain=true", arb_rc)
+            self.assertIn("real_chain_evidence", arb_rc)
+
+            # Single pre-mr & fast prompt contracts in scripts/autoloop_ctl.py (scoped to cmd_run prompt block)
+            ctl_src = (SCRIPTS_DIR / "autoloop_ctl.py").read_text(encoding="utf-8")
+            prompt_block = ctl_src[ctl_src.index('if review_profile == "pre-mr":') : ctl_src.index("commit_msg_resolved =")]
+            self.assertIn("profile=pre-mr", prompt_block)
+            self.assertIn("profile=fast", prompt_block)
+            self.assertIn("AUTOLOOP_VERDICT: PASS", prompt_block)
+            self.assertEqual(prompt_block.count("分段核查"), 2)
+            self.assertEqual(prompt_block.count("不得凭摘要"), 2)
+            self.assertNotIn("verify.summary", prompt_block)
+
+            # LOG-01 / LOG-02 / LOG-03 (+ positive PASS control): end-to-end gov_runner preserves full raw verify.stdout (no verify.summary) and enforces exact gates
+            repo = tmp_p / "repo"
+            base_branch = _init_git_repo(repo)
+            fake_agy_pass = tmp_p / "fake-agy-pass.py"
+            fake_agy_pass.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "print(json.dumps({'event':'init','conversation_id':'conv-log'}))\n"
+                "print(json.dumps({'event':'result','result':{'status':'SUCCESS','conversation_id':'conv-log','response':'AUTOLOOP_VERDICT: PASS\\n0 阻塞发现\\n验证摘要：ok'}}))\n",
+                encoding="utf-8",
+            )
+            fake_agy_pass.chmod(fake_agy_pass.stat().st_mode | stat.S_IEXEC)
+
+            fake_agy_verified = tmp_p / "fake-agy-verified.py"
+            fake_agy_verified.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "print(json.dumps({'event':'init','conversation_id':'conv-log-ok'}))\n"
+                "print(json.dumps({'event':'result','result':{'status':'SUCCESS','conversation_id':'conv-log-ok','response':'AUTOLOOP_VERDICT: PASS\\n0 阻塞发现\\n验证摘要：ok\\nREAL_CHAIN_EVIDENCE: VERIFIED (real e2e ran 1 test)'}}))\n",
+                encoding="utf-8",
+            )
+            fake_agy_verified.chmod(fake_agy_verified.stat().st_mode | stat.S_IEXEC)
+
+            # Positive PASS control: valid base_ref + verify.exit=0 + REAL_CHAIN_EVIDENCE: VERIFIED -> PASS
+            ev_pass = tmp_p / "ev_pass"
+            b_pass = tmp_p / "b_pass.json"
+            b_pass.write_text(
+                json.dumps(
+                    {
+                        "batch_id": "b-log-control-pass",
+                        "mode": "pi-accept",
+                        "reviewer_driver": "agy",
+                        "review_profile": "fast",
+                        "base_ref": base_branch,
+                        "require_real_chain": True,
+                        "expected_resume": None,
+                        "verify_cwd": str(repo),
+                        "verify_command": "python3 -c 'print(\"Ran 1 test\\nOK\")'",
+                        "capture_git_diff": True,
+                        "ledger_dir": str(tmp_p / "l_pass"),
+                        "evidence_dir": str(ev_pass),
+                        "stop_cmd": ["true"],
+                        "pi_cmd": [str(fake_agy_verified), "--model", "gemini-4-neon-high", "--output-format", "stream-json"],
+                        "pi_prompt": "check {RAW} {CWD} {READ_TOOL}",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {**os.environ, "AGENT_AUTOLOOP_RUN": "920"}
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b_pass), "--folder", "920-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env, check=True, capture_output=True, text=True,
+            )
+            rc_pass = json.loads((ev_pass / "run-920" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc_pass["verdict"], "PASS", f"Positive control must PASS, got {rc_pass}")
+
+            # LOG-01: Buried failure inside verbose INFO log with exit 1 -> FAIL, full raw log intact, zero verify.summary
+            ev_log1 = tmp_p / "ev_log1"
+            b_log1 = tmp_p / "b_log1.json"
+            b_log1.write_text(
+                json.dumps(
+                    {
+                        "batch_id": "b-log-01",
+                        "mode": "pi-accept",
+                        "reviewer_driver": "agy",
+                        "review_profile": "fast",
+                        "base_ref": base_branch,
+                        "expected_resume": None,
+                        "verify_cwd": str(repo),
+                        "verify_command": "python3 -c 'for i in range(200): print(f\"INFO line {i}\");\nprint(\"FAILED tests/test_core.py::test_secret_edge\");\nimport sys; sys.exit(1)'",
+                        "capture_git_diff": True,
+                        "ledger_dir": str(tmp_p / "l_log1"),
+                        "evidence_dir": str(ev_log1),
+                        "stop_cmd": ["true"],
+                        "pi_cmd": [str(fake_agy_pass), "--model", "gemini-4-carbon-medium", "--output-format", "stream-json"],
+                        "pi_prompt": "check {RAW} {CWD} {READ_TOOL}",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env["AGENT_AUTOLOOP_RUN"] = "921"
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b_log1), "--folder", "921-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env, check=True, capture_output=True, text=True,
+            )
+            rc_log1 = json.loads((ev_log1 / "run-921" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc_log1["verdict"], "FAIL")
+            raw_dir1 = ev_log1 / "run-921" / "attempt-1"
+            self.assertFalse((raw_dir1 / "verify.summary").exists())
+            self.assertFalse((raw_dir1 / "verify.compact.json").exists())
+            raw_out1 = (raw_dir1 / "verify.stdout").read_text(encoding="utf-8")
+            self.assertIn("FAILED tests/test_core.py::test_secret_edge", raw_out1)
+            self.assertIn("INFO line 199", raw_out1)
+
+            # LOG-02: verify.exit=0 + valid base_ref, but require_real_chain=True and reviewer omits REAL_CHAIN_EVIDENCE: VERIFIED -> FAIL specifically via mock_only_verification
+            ev_log2 = tmp_p / "ev_log2"
+            b_log2 = tmp_p / "b_log2.json"
+            b_log2.write_text(
+                json.dumps(
+                    {
+                        "batch_id": "b-log-02",
+                        "mode": "pi-accept",
+                        "reviewer_driver": "agy",
+                        "review_profile": "fast",
+                        "base_ref": base_branch,
+                        "require_real_chain": True,
+                        "expected_resume": None,
+                        "verify_cwd": str(repo),
+                        "verify_command": "python3 -c 'print(\"Ran 1 test\\nOK\")'",
+                        "capture_git_diff": True,
+                        "ledger_dir": str(tmp_p / "l_log2"),
+                        "evidence_dir": str(ev_log2),
+                        "stop_cmd": ["true"],
+                        "pi_cmd": [str(fake_agy_pass), "--model", "gemini-4-neon-high", "--output-format", "stream-json"],
+                        "pi_prompt": "check {RAW} {CWD} {READ_TOOL}",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env["AGENT_AUTOLOOP_RUN"] = "922"
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b_log2), "--folder", "922-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env, check=True, capture_output=True, text=True,
+            )
+            rc_log2 = json.loads((ev_log2 / "run-922" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc_log2["verdict"], "FAIL")
+            self.assertFalse(rc_log2["real_chain_evidence_verified"])
+            self.assertTrue(
+                any("mock_only_verification" in str(e) for e in (rc_log2.get("veto_errors") or [])),
+                f"Expected mock_only_verification veto, got {rc_log2}",
+            )
+
+            # LOG-03: Unresolved base_ref on clean worktree -> FAIL specifically via unresolved base ref (never PASS)
+            ev_log3 = tmp_p / "ev_log3"
+            b_log3 = tmp_p / "b_log3.json"
+            b_log3.write_text(
+                json.dumps(
+                    {
+                        "batch_id": "b-log-03",
+                        "mode": "pi-accept",
+                        "reviewer_driver": "agy",
+                        "review_profile": "fast",
+                        "base_ref": "nonexistent-branch-xyz",
+                        "expected_resume": None,
+                        "verify_cwd": str(repo),
+                        "verify_command": "python3 -c 'print(\"Ran 1 test\\nOK\")'",
+                        "capture_git_diff": True,
+                        "ledger_dir": str(tmp_p / "l_log3"),
+                        "evidence_dir": str(ev_log3),
+                        "stop_cmd": ["true"],
+                        "pi_cmd": [str(fake_agy_pass), "--model", "gemini-4-carbon-medium", "--output-format", "stream-json"],
+                        "pi_prompt": "check {RAW} {CWD} {READ_TOOL}",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env["AGENT_AUTOLOOP_RUN"] = "923"
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "gov_runner.py"), "--batch", str(b_log3), "--folder", "923-1", "--session", "s1", "--resume", "", "--cwd", str(repo)],
+                env=env, check=True, capture_output=True, text=True,
+            )
+            rc_log3 = json.loads((ev_log3 / "run-923" / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(rc_log3["verdict"], "FAIL")
+            self.assertTrue(
+                any("nonexistent-branch-xyz" in str(e) or "基线" in str(e) for e in (rc_log3.get("veto_errors") or [])),
+                f"Expected unresolved base_ref veto, got {rc_log3}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
