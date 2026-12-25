@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILDER_PATH = ROOT / "scripts" / "build_codex_plugin.py"
 SKILLSMP_BUILDER_PATH = ROOT / "scripts" / "build_skillsmp_adapter.py"
 VALIDATOR_PATH = ROOT / "scripts" / "validate_distribution.py"
-SKILL_NAME = "openspec-superpower-change"
+SKILL_NAME = "openspec-change-gate"
 ADAPTER_RELATIVE_PATH = Path("skills") / SKILL_NAME / "SKILL.md"
 
 
@@ -1619,7 +1619,7 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("pi-package", package["keywords"])
         self.assertEqual(package["pi"], {"skills": ["./SKILL.md"]})
         self.assertEqual(package["license"], "MIT")
-        self.assertEqual(package["name"], "openspec-superpower-change")
+        self.assertEqual(package["name"], "openspec-change-gate")
 
     def test_package_allowlist_does_not_publish_internal_material(self):
         package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
@@ -3257,7 +3257,7 @@ class DistributionTests(unittest.TestCase):
             plugin = json.loads(
                 (output / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(plugin["name"], "openspec-superpower-change")
+            self.assertEqual(plugin["name"], "openspec-change-gate")
             self.assertEqual(plugin["version"], "0.1.0")
             self.assertEqual(plugin["license"], "MIT")
             self.assertEqual(plugin["skills"], "./skills/")
@@ -3300,7 +3300,7 @@ class DistributionTests(unittest.TestCase):
             copy_root = copy_tree(ROOT, Path(raw) / "repo")
             output = copy_root / "generated-plugin"
             builder.build(copy_root, output)
-            skill_root = output / "skills" / "openspec-superpower-change"
+            skill_root = output / "skills" / "openspec-change-gate"
             link = skill_root / "SKILL-link.md"
             link.symlink_to(skill_root / "SKILL.md")
             errors = validator.validate_plugin(copy_root, output)
@@ -3312,7 +3312,7 @@ class DistributionTests(unittest.TestCase):
             copy_root = copy_tree(ROOT, Path(raw) / "repo")
             output = copy_root / "generated-plugin"
             builder.build(copy_root, output)
-            generated_skill = output / "skills" / "openspec-superpower-change" / "SKILL.md"
+            generated_skill = output / "skills" / "openspec-change-gate" / "SKILL.md"
             generated_skill.write_text("drift\n", encoding="utf-8")
             errors = validator.validate_plugin(copy_root, output)
             self.assertTrue(any("differs" in error.lower() for error in errors))
@@ -3323,7 +3323,7 @@ class DistributionTests(unittest.TestCase):
             copy_root = copy_tree(ROOT, Path(raw) / "repo")
             output = copy_root / "generated-plugin"
             builder.build(copy_root, output)
-            extra = output / "skills" / "openspec-superpower-change" / "extra.md"
+            extra = output / "skills" / "openspec-change-gate" / "extra.md"
             extra.write_text("unexpected\n", encoding="utf-8")
             errors = validator.validate_plugin(copy_root, output)
             self.assertTrue(any("unexpected" in error.lower() for error in errors))

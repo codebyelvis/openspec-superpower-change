@@ -53,7 +53,7 @@
   diff, traces copy/transform/production wiring and claims to mechanisms, reruns
   critical evidence, and adds an independent adversarial or business-chain probe.
 - [CCG-014] Governed state-changing, Git-mutating, or whole-task-completion
-  work enters `openspec-superpower-change` through explicit entry triggers and
+  work enters `openspec-change-gate` through explicit entry triggers and
   1-line Three-Track Gate 0 classification (`Track 1` / `Track 2` / `Track 3`)
   before any workflow method proceeds. Generic create/modify wording alone does
   not activate a sub-skill; user-explicit method wording grants no independent

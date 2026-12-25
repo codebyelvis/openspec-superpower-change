@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-SKILL_NAME = "openspec-superpower-change"
+SKILL_NAME = "openspec-change-gate"
 TARGET_NAME = "SKILL.md"
 STAGE_PREFIX = f".{SKILL_NAME}.stage-"
 RECOVERY_PREFIX = f".{SKILL_NAME}.recovery-"

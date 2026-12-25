@@ -1,8 +1,8 @@
-# openspec-superpower-change
+# openspec-change-gate
 
 [English](README.md) | [简体中文](README_cn.md)
 
-`openspec-superpower-change` v2.0 是一个面向前沿推理模型、跨 **Codex**、**Pi**、**Antigravity CLI** 与 **Grok CLI** 共享真源的显式工程变更准入闸门。它以**三轨路由（Three-Track Routing）**、确定性 `/autoloop` 验证与只读审查、四硬锚点 OpenSpec 合同及双向机械不变量校验替代面向弱模型的冗长文字仪式。
+`openspec-change-gate` v2.0 是一个面向前沿推理模型、跨 **Codex**、**Pi**、**Antigravity CLI** 与 **Grok CLI** 共享真源的显式工程变更准入闸门。它以**三轨路由（Three-Track Routing）**、确定性 `/autoloop` 验证与只读审查、四硬锚点 OpenSpec 合同及双向机械不变量校验替代面向弱模型的冗长文字仪式。
 
 普通问答、独立只读 Review 与常规无受保护边界的小改动不会自动加载本路由。当任务显式进入本闸门，或涉及新能力、公开契约、API/Schema、安全权限、持久化、迁移、运行时控制流或工作流治理时，本闸门以极简入口严格守住审批、真实链路证据、独立审查与用户授权红线。
 
@@ -16,10 +16,10 @@
 
 ## 亮点
 
-- **前沿极简入口与防膨胀预算门禁**：`SKILL.md`（`<= 120` 行 / `<= 6,500` B）、`8` 份便携 `references/*.md`（`7` 份 v2 核心 + `1` 份 `CCG v7` 全局真源，总计 `<= 1,000` 行）与 `scripts/validate_core_gates.py`（`<= 1,200` 行）在源仓、生成插件与已同步运行时根目录均由静态校验器机械强制。
+- **前沿极简入口与防膨胀预算门禁**：`SKILL.md`（`<= 120` 行 / `<= 6,500` B）、`8` 份便携 `references/*.md`（`7` 份 v2 核心 + `1` 份 `CCG v8` 全局真源，总计 `<= 1,000` 行）与 `scripts/validate_core_gates.py`（`<= 1,200` 行）在源仓、生成插件与已同步运行时根目录均由静态校验器机械强制。
 - **双向不变量防御（`INVARIANT_ANCHORS` + `LEGACY_V1_INVENTORY`）**：`scripts/validate_core_gates.py` 对全部 **12 项 `NON_RETIRABLE_INVARIANTS`** 在所属 Markdown 章节做正向可见 token 精确校验（拒绝 HTML 注释或代码块伪装），覆盖 `SKILL.md`、`references/*.md` 与 `templates/*.md` 活跃相对链接校验，并在源仓无条件校验 `docs/legacy-v1/` 归档清册（`20` 份参考 + `3` 份模板）与 `BACKLOG.md` 追加式 `sim-retirement` 留痕。
 - **内置 `/autoloop` 与双路盲审 `pre-mr` 确定性门禁**：支持零参数匹配需求（`match` 内置 `--stale-days`/`--include-stale` 过期与失效工作目录 `skipped_stale` 机械过滤）或会话提炼（`init-req`）、工作区外 `allowed_paths` 防篡改路径锁、真实链路防假绿门禁（`verify_mode: auto|real|unit`）、宿主机进程组隔离与 `killpg` 清理、确定性前置否决、凭证/PEM 脱敏、防塌缩 `failure_signature`、高风险路径与 SQL 变更自动升档（`mapper/dao/repository/connector/gateway/executor`）、8 项条件猎杀透镜（5 项核心 + 3 项扩展 Pre-MR 不变量透镜 + 后修复反事实闭包）、双路独立盲审 + 中立对抗 Arbiter 裁决引擎（`scripts/pre_mr_review.py`、`--pre-mr-mode auto|dual|single`、全仓调用方符号预索引 `consumer_refs_manifest.json`、仓库事实源自动发现、`confidence >= 80` 阻塞门禁、`govpi` 自动部署与引擎缺失 Fail-Closed、60m 守护超时、单/双路 `exit 0` JSON 限流 Fallback 与补证模型粘性），以及指纹防篡改的独立只读 `agy-readonly-review`（非 AGY 环境自动回退为可复制 Review Prompt）。
-- **原生 `CCG v7` 对齐与四端事务同步**：`CCG v7`（`CCG-001..CCG-016`）原生对齐三轨路由（`CCG-004`/`CCG-014`），明确区分跨端外部 Handoff 的 Codex `control-plane` 归属与单会话本地受控执行（`CCG-001`），将 `CCG-007` 对齐至审计化 `not-applicable` 排除与独立 Final Review，并经白名单化的 `scripts/validate_cross_cli_sync.py` 事务同步。
+- **原生 `CCG v8` 对齐与四端事务同步**：`CCG v8`（`CCG-001..CCG-016`）原生对齐三轨路由（`CCG-004`/`CCG-014`），明确区分跨端外部 Handoff 的 Codex `control-plane` 归属与单会话本地受控执行（`CCG-001`），将 `CCG-007` 对齐至审计化 `not-applicable` 排除与独立 Final Review，并经白名单化的 `scripts/validate_cross_cli_sync.py` 事务同步。
 - **冷路径 Schema-6 Handoff 与断点续跑兼容**：历史外部协作与懒创建 `status.md` 续跑校验由 `scripts/legacy_handoff_validator.py` 与 `scripts/next_action.py` 机械保留，历史 v1 文字规范归档于 `docs/legacy-v1/`。
 
 ## 内置 `/autoloop` 全自动闭环与 Pre-MR 预审门禁
@@ -50,10 +50,10 @@ python3 scripts/autoloop_ctl.py run \
 | OpenSpec | 唯一权威变更合同、场景、审批状态与四硬锚点 | `openspec/`、`references/openspec-decision-rule.md`、`references/proposal-workflow.md` |
 | 日常 `/autoloop` 与 `pre-mr` 闭环 | 需求匹配/过期过滤/提炼、路径白名单锁、宿主机验证、真实链路诚实门禁、单/双路盲审与对抗裁决只读审查 | `scripts/autoloop_ctl.py`、`scripts/gov_runner.py`、`scripts/pre_mr_review.py`、`scripts/check_commit_text.py`、`references/autoloop-req-acceptance.md`、`references/autoloop-review-hunt.md` |
 | 完成、证据与学习收尾 | 新鲜终验、反 Mock 真实链路诚实、Review 收口、`Confirmation Lease`、`Learning Candidate Pipeline`、`Project Learning Closeout`（`#learning-enforcement`） | `references/completion-and-evidence.md` |
-| 自我演进与四端同步 | Patch/Minor/Major 分级、`#iteration-authorization`、SIM 退役溯源、S12 多模型前向评估、四端同步与 `CCG v7` | `references/self-evolution-rule.md`、`references/cross-cli-sync.md`、`references/shared-global-governance.md` |
+| 自我演进与四端同步 | Patch/Minor/Major 分级、`#iteration-authorization`、SIM 退役溯源、S12 多模型前向评估、四端同步与 `CCG v8` | `references/self-evolution-rule.md`、`references/cross-cli-sync.md`、`references/shared-global-governance.md` |
 | 冷路径 Handoff 与续跑 | Schema-6 Handoff、schema-2 evidence manifest、懒创建 `status.md` 续跑、只读下一动作查询 | `scripts/legacy_handoff_validator.py`、`scripts/next_action.py`、`docs/legacy-v1/` |
 | 伴生与专项审查 | 独立 Prompt/Diff Review 与外部批次审查；显式后端架构只读评审 | `codex-brief-antigravity-review`；`backend-architecture-review` |
-| openspec-superpower-change | 显式准入闸门、三轨路由、锁定 Non-Negotiables | `SKILL.md` |
+| openspec-change-gate | 显式准入闸门、三轨路由、锁定 Non-Negotiables | `SKILL.md` |
 
 ## 仓库结构
 
@@ -68,8 +68,8 @@ python3 scripts/autoloop_ctl.py run \
 │   ├── completion-and-evidence.md            # 证据、真实链路诚实、收口与 #learning-enforcement
 │   ├── self-evolution-rule.md                # 分级、#iteration-authorization、SIM 与 S12 门禁
 │   ├── cross-cli-sync.md                     # 四端同步与发现清册
-│   ├── shared-global-governance.md           # CCG v7 托管治理块（CCG-001..CCG-016）
-│   └── cross-cli-portable-manifest.json      # 便携白名单清册（version=7）
+│   ├── shared-global-governance.md           # CCG v8 托管治理块（CCG-001..CCG-016）
+│   └── cross-cli-portable-manifest.json      # 便携白名单清册（version=8）
 ├── scripts/
 │   ├── autoloop_ctl.py                       # match（过期过滤）/ init-req / run / status / ensure / update-scope
 │   ├── gov_runner.py                         # 宿主机进程隔离验证与单/双路只读审查执行器
@@ -83,7 +83,7 @@ python3 scripts/autoloop_ctl.py run \
 │   ├── build_skillsmp_adapter.py             # SkillsMP 兼容适配器生成器
 │   └── validate_distribution.py              # npm 包、插件与适配器一致性校验器
 ├── distribution/codex-plugin/                # 生成的 Codex 插件分发产物
-├── skills/openspec-superpower-change/        # 生成的 SkillsMP 目录兼容适配器
+├── skills/openspec-change-gate/        # 生成的 SkillsMP 目录兼容适配器
 ├── templates/                                # 5 份活跃模板（OpenSpec、req、学习候选）
 ├── tests/                                    # 标准库单测、同步、分发、运行器与前向评估测试
 └── docs/
@@ -101,7 +101,7 @@ python3 scripts/autoloop_ctl.py run \
 
 ```bash
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
-cp -R openspec-superpower-change "${CODEX_HOME:-$HOME/.codex}/skills/openspec-superpower-change"
+cp -R openspec-change-gate "${CODEX_HOME:-$HOME/.codex}/skills/openspec-change-gate"
 ```
 
 关于 Agent Skills/GitHub、skills.sh、SkillsMP、Pi/npm 与 Codex 插件分发路径详见[分发与安装说明](docs/distribution.md)。根真源变更后使用 `python3 scripts/build_codex_plugin.py .` 与 `python3 scripts/build_skillsmp_adapter.py .` 刷新生成物。第三方搜索刷新为异步过程，生成、安装或 npm 发布成功不保证立即可搜索。

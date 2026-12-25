@@ -1,8 +1,8 @@
-# openspec-superpower-change
+# openspec-change-gate
 
 [English](README.md) | [简体中文](README_cn.md)
 
-`openspec-superpower-change` v2.0 is a frontier-model, explicit-entry engineering change gate shared across **Codex**, **Pi**, **Antigravity CLI**, and **Grok CLI**. It replaces weak-model prose ceremonies with **Three-Track Routing**, deterministic `/autoloop` verification & read-only review, Four-Hard-Anchor OpenSpec contracts, and bidirectional mechanical invariant enforcement.
+`openspec-change-gate` v2.0 is a frontier-model, explicit-entry engineering change gate shared across **Codex**, **Pi**, **Antigravity CLI**, and **Grok CLI**. It replaces weak-model prose ceremonies with **Three-Track Routing**, deterministic `/autoloop` verification & read-only review, Four-Hard-Anchor OpenSpec contracts, and bidirectional mechanical invariant enforcement.
 
 Ordinary questions, standalone read-only reviews, and everyday unconstrained edits bypass this Router. When work is explicitly routed here—or touches new capabilities, public contracts, APIs/schemas, security, persistence, migrations, runtime control flow, or workflow governance—the gate enforces hard approval, real-chain evidence, review, and authority boundaries without verbose prose bloat.
 
@@ -16,10 +16,10 @@ Ordinary questions, standalone read-only reviews, and everyday unconstrained edi
 
 ## Highlights
 
-- **Frontier-lean entry & Anti-Bloat Budget Gate**: `SKILL.md` (`<= 120` lines / `<= 6,500` B), `8` portable `references/*.md` (`7` v2 core + `1` `CCG v7` SSOT, `<= 1,000` lines total), and `scripts/validate_core_gates.py` (`<= 1,200` lines) are mechanically enforced across repository, generated Codex plugin, and synced runtime roots.
+- **Frontier-lean entry & Anti-Bloat Budget Gate**: `SKILL.md` (`<= 120` lines / `<= 6,500` B), `8` portable `references/*.md` (`7` v2 core + `1` `CCG v8` SSOT, `<= 1,000` lines total), and `scripts/validate_core_gates.py` (`<= 1,200` lines) are mechanically enforced across repository, generated Codex plugin, and synced runtime roots.
 - **Bidirectional Invariant Defense (`INVARIANT_ANCHORS` + `LEGACY_V1_INVENTORY`)**: `scripts/validate_core_gates.py` positively verifies exact visible tokens for all **12 `NON_RETIRABLE_INVARIANTS`** inside owned Markdown sections (rejecting HTML-comment or code-fence decoys), enforces active link integrity across `SKILL.md`, `references/*.md`, and `templates/*.md`, and unconditionally validates `docs/legacy-v1/` archive inventory (`20` references + `3` templates) & append-only `BACKLOG.md` `sim-retirement` records.
 - **Built-in `/autoloop` & dual-blind `pre-mr` deterministic gate**: Zero-arg requirement matching (`match` with `--stale-days`/`--include-stale` mechanical `skipped_stale` filtering) or session distillation (`init-req`), `allowed_paths` out-of-workspace scope lock, mechanical real-chain anti-mock verification (`verify_mode: auto|real|unit`), host process-group isolation (`start_new_session=True` + `os.killpg`), deterministic vetoes, credential/PEM redaction, non-collapsing `failure_signature`, high-risk path & SQL-diff fast escalation (`mapper/dao/repository/connector/gateway/executor`), 8 conditional hunt lenses (`5` core + `3` extended Pre-MR invariant lenses + Post-Fix Counterfactual Closure), dual-blind + adversarial Arbiter `pre-mr` review (`scripts/pre_mr_review.py`, `--pre-mr-mode auto|dual|single`, pre-indexed `consumer_refs_manifest.json`, repo fact-source grounding, `confidence >= 80` blocking gate, Fail-Closed `govpi` deployment, 60m daemon timeout, sticky & `exit 0` JSON rate-limit fallback), and workspace-fingerprint-verified `agy-readonly-review` (with copyable Review Prompt fallback on non-AGY runtimes).
-- **Native `CCG v7` alignment & 4-CLI transactional sync**: Aligns `CCG v7` (`CCG-001..CCG-016`) natively with Three-Track Routing (`CCG-004`/`CCG-014`), separates cross-CLI external Handoff `Codex` `control-plane` ownership from single-session local governed execution (`CCG-001`), aligns `CCG-007` with audited `not-applicable` exclusions and independent Final Review, and syncs via allowlisted `scripts/validate_cross_cli_sync.py`.
+- **Native `CCG v8` alignment & 4-CLI transactional sync**: Aligns `CCG v8` (`CCG-001..CCG-016`) natively with Three-Track Routing (`CCG-004`/`CCG-014`), separates cross-CLI external Handoff `Codex` `control-plane` ownership from single-session local governed execution (`CCG-001`), aligns `CCG-007` with audited `not-applicable` exclusions and independent Final Review, and syncs via allowlisted `scripts/validate_cross_cli_sync.py`.
 - **Cold-path Schema-6 Handoff & Resume Compatibility**: Historical external Handoff and lazy `status.md` resume validation remain mechanically preserved in `scripts/legacy_handoff_validator.py` and `scripts/next_action.py`, with legacy v1 reference prose archived under `docs/legacy-v1/`.
 
 ## Built-in `/autoloop` Closed-Loop & Pre-MR Gate
@@ -50,10 +50,10 @@ python3 scripts/autoloop_ctl.py run \
 | OpenSpec | Single authoritative change contract, scenarios, approval state, Four Hard Anchors | `openspec/`, `references/openspec-decision-rule.md`, `references/proposal-workflow.md` |
 | Daily `/autoloop` & `pre-mr` gate | Requirement match/distill, stale filter, path scope lock, host verification, real-chain honesty, isolated single/dual-blind + Arbiter read-only review | `scripts/autoloop_ctl.py`, `scripts/gov_runner.py`, `scripts/pre_mr_review.py`, `scripts/check_commit_text.py`, `references/autoloop-req-acceptance.md`, `references/autoloop-review-hunt.md` |
 | Completion, Evidence & Learning | Fresh verification, anti-mock honesty, Review closure, `Confirmation Lease`, `Learning Candidate Pipeline`, `Project Learning Closeout` (`#learning-enforcement`) | `references/completion-and-evidence.md` |
-| Self-Evolution & Cross-CLI Sync | Patch/Minor/Major gates, `#iteration-authorization`, SIM provenance retirement, S12 multi-model forward eval, 4-CLI sync & `CCG v7` | `references/self-evolution-rule.md`, `references/cross-cli-sync.md`, `references/shared-global-governance.md` |
+| Self-Evolution & Cross-CLI Sync | Patch/Minor/Major gates, `#iteration-authorization`, SIM provenance retirement, S12 multi-model forward eval, 4-CLI sync & `CCG v8` | `references/self-evolution-rule.md`, `references/cross-cli-sync.md`, `references/shared-global-governance.md` |
 | Cold Legacy Handoff & Resume | Schema-6 Handoff, schema-2 evidence manifests, lazy `status.md` resume, advisory next-action | `scripts/legacy_handoff_validator.py`, `scripts/next_action.py`, `docs/legacy-v1/` |
 | Companion & Specialist Reviews | Standalone wording/diff review & external batch review; explicit read-only backend architecture audits | `codex-brief-antigravity-review`; `backend-architecture-review` |
-| openspec-superpower-change | Explicit entry gate, Three-Track Routing, locked Non-Negotiables | `SKILL.md` |
+| openspec-change-gate | Explicit entry gate, Three-Track Routing, locked Non-Negotiables | `SKILL.md` |
 
 ## Repository Structure
 
@@ -68,8 +68,8 @@ python3 scripts/autoloop_ctl.py run \
 │   ├── completion-and-evidence.md            # Evidence, anti-mock honesty, closure & #learning-enforcement
 │   ├── self-evolution-rule.md                # Change levels, #iteration-authorization, SIM & S12 gates
 │   ├── cross-cli-sync.md                     # 4-CLI sync & discovery checklist
-│   ├── shared-global-governance.md           # CCG v7 managed block (CCG-001..CCG-016)
-│   └── cross-cli-portable-manifest.json      # Portable allowlist manifest (version=7)
+│   ├── shared-global-governance.md           # CCG v8 managed block (CCG-001..CCG-016)
+│   └── cross-cli-portable-manifest.json      # Portable allowlist manifest (version=8)
 ├── scripts/
 │   ├── autoloop_ctl.py                       # match (stale filter) / init-req / run / status / ensure / update-scope
 │   ├── gov_runner.py                         # host-side isolated verifier & single/dual-blind review runner
@@ -83,7 +83,7 @@ python3 scripts/autoloop_ctl.py run \
 │   ├── build_skillsmp_adapter.py             # SkillsMP compatibility adapter generator
 │   └── validate_distribution.py              # package, plugin & adapter validator
 ├── distribution/codex-plugin/                # generated Codex plugin distribution
-├── skills/openspec-superpower-change/        # generated SkillsMP catalog adapter
+├── skills/openspec-change-gate/        # generated SkillsMP catalog adapter
 ├── templates/                                # 5 active templates (OpenSpec, req, learning candidate)
 ├── tests/                                    # stdlib unit, sync, distribution, runner & forward-eval tests
 └── docs/
@@ -101,7 +101,7 @@ The repository root is the canonical Agent Skill source. Copy or link into your 
 
 ```bash
 mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
-cp -R openspec-superpower-change "${CODEX_HOME:-$HOME/.codex}/skills/openspec-superpower-change"
+cp -R openspec-change-gate "${CODEX_HOME:-$HOME/.codex}/skills/openspec-change-gate"
 ```
 
 See [Distribution and installation](docs/distribution.md) for Agent Skills/GitHub, skills.sh, SkillsMP, Pi/npm, and Codex plugin paths. Rebuild generated adapters from the canonical source with `python3 scripts/build_codex_plugin.py .` and `python3 scripts/build_skillsmp_adapter.py .`. Third-party search refresh is asynchronous and is not guaranteed by generation, installation, or npm publication.

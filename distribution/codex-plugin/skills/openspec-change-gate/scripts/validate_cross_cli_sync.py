@@ -44,7 +44,7 @@ DENIED_SEGMENTS = {
 }
 DENIED_SUFFIXES = {".key", ".pem", ".p12", ".pfx"}
 REQUIRED_MANIFEST_KEYS = {"schema_version", "skills", "managed_rules", "targets"}
-MANAGED_RULE_INVARIANT_COUNT = {1: 8, 2: 13, 3: 14, 4: 15, 5: 15, 6: 16, 7: 16}
+MANAGED_RULE_INVARIANT_COUNT = {1: 8, 2: 13, 3: 14, 4: 15, 5: 15, 6: 16, 7: 16, 8: 16}
 PORTABLE_MANIFEST_PATH = "references/cross-cli-portable-manifest.json"
 SANDBOX_EXECUTABLE = Path("/usr/bin/sandbox-exec")
 RENAME_SWAP = 0x00000002
@@ -155,6 +155,24 @@ V7_NATIVE_CONSUMPTION_BODIES = {
     "CCG-014": (
         "Governed state-changing, Git-mutating, or whole-task-completion work enters "
         "`openspec-superpower-change` through explicit entry triggers and 1-line Three-Track "
+        "Gate 0 classification (`Track 1` / `Track 2` / `Track 3`) before any workflow "
+        "method proceeds. Generic create/modify wording alone does not activate a sub-skill; "
+        "user-explicit method wording grants no independent workflow, business, Git, or "
+        "completion authority; inability to classify or load the required contract is "
+        "`BLOCKED`. Ordinary questions and standalone read-only advisory review remain in "
+        "Track 1 with zero ceremony and do not silently persist advisory files merely because "
+        "native defaults request planning or saved reports; explicitly requested file "
+        "persistence returns to Router classification before writing."
+    ),
+}
+
+V8_MANAGED_RULE_BODIES = dict(V7_MANAGED_RULE_BODIES)
+
+V8_NATIVE_CONSUMPTION_BODIES = {
+    "CCG-004": V7_NATIVE_CONSUMPTION_BODIES["CCG-004"],
+    "CCG-014": (
+        "Governed state-changing, Git-mutating, or whole-task-completion work enters "
+        "`openspec-change-gate` through explicit entry triggers and 1-line Three-Track "
         "Gate 0 classification (`Track 1` / `Track 2` / `Track 3`) before any workflow "
         "method proceeds. Generic create/modify wording alone does not activate a sub-skill; "
         "user-explicit method wording grants no independent workflow, business, Git, or "
@@ -488,7 +506,7 @@ def validate_managed_rule_parity(
 
 
 def validate_managed_rule_semantics(canonical_body: str, *, version: int) -> bool:
-    """Bind semantic bodies for managed-rule version 6 (legacy) and version 7 (v2.0)."""
+    """Bind semantic bodies for managed-rule versions 6/7 (legacy) and version 8 (v2.0)."""
     if version < 6:
         return True
     if version == 6:
@@ -499,6 +517,10 @@ def validate_managed_rule_semantics(canonical_body: str, *, version: int) -> boo
         managed_bodies = V7_MANAGED_RULE_BODIES
         consumption_bodies = V7_NATIVE_CONSUMPTION_BODIES
         tag = "v7"
+    elif version == 8:
+        managed_bodies = V8_MANAGED_RULE_BODIES
+        consumption_bodies = V8_NATIVE_CONSUMPTION_BODIES
+        tag = "v8"
     else:
         raise ValueError(f"unsupported managed-rule semantics version: {version}")
     # Share the existing Markdown visibility parser with core gates; a comment
@@ -6142,8 +6164,8 @@ def _safe_scoped_path(relative_path) -> str:
 
 
 def _parse_scoped_selection(manifest: dict, raw_selectors, managed_rule) -> tuple[set[tuple[str, str]], list[dict]]:
-    if manifest["managed_rules"]["version"] not in (6, 7):
-        raise ValueError("scoped selection requires managed-rule version 6 or 7")
+    if manifest["managed_rules"]["version"] not in (6, 7, 8):
+        raise ValueError("scoped selection requires managed-rule version 6, 7, or 8")
     if type(managed_rule) is not bool:
         raise ValueError("managed-rule selector must be boolean")
     if not isinstance(raw_selectors, list):
@@ -6465,8 +6487,8 @@ def _validate_scoped_plan(plan: dict) -> dict:
         raise ValueError("sync plan manifest SHA-256 drift")
     manifest = _load_json(manifest_path)
     validate_manifest(manifest)
-    if manifest["managed_rules"]["version"] not in (6, 7):
-        raise ValueError("scoped sync plan requires managed-rule version 6 or 7")
+    if manifest["managed_rules"]["version"] not in (6, 7, 8):
+        raise ValueError("scoped sync plan requires managed-rule version 6, 7, or 8")
     if set(plan["sources"]) != {"openspec", "brief"} or set(plan["targets"]) != TARGET_IDS:
         raise ValueError("scoped sync plan sources or targets are invalid")
     source_roots = {alias: Path(root) for alias, root in plan["sources"].items()}

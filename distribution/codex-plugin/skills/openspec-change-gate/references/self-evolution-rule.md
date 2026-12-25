@@ -1,6 +1,6 @@
 # Self-Evolution Rule & Iteration Protocol
 
-Use this reference when improving, refactoring, testing, retiring rules in, or iterating on `openspec-superpower-change` itself (including fixed iteration commands `迭代优化skill`, `迭代优化这个skill`, `iterate this skill`, `optimize skill closed loop`).
+Use this reference when improving, refactoring, testing, retiring rules in, or iterating on `openspec-change-gate` itself (including fixed iteration commands `迭代优化skill`, `迭代优化这个skill`, `iterate this skill`, `optimize skill closed loop`).
 
 ## Change levels
 

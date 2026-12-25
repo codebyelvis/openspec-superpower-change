@@ -310,6 +310,17 @@ def scenarios_for_slice(slice_name: str) -> tuple[dict, ...]:
         return SCENARIOS
     if slice_name == "S14c":
         return SCENARIOS + S14C_EXTRA_SCENARIOS
+    if slice_name == "S18":
+        return tuple(
+            {
+                **sc,
+                "prompt": sc["prompt"]
+                .replace("openspec-superpower-change", "openspec-change-gate")
+                .replace("CCG v7", "CCG v8")
+                .replace("CCG-001 v7", "CCG-001 v8"),
+            }
+            for sc in (SCENARIOS + S14C_EXTRA_SCENARIOS)
+        )
     raise ValueError(f"unsupported slice: {slice_name}")
 
 
@@ -334,13 +345,18 @@ def stage_isolated_v2_root(source_root: Path, temp_parent: Path) -> tuple[Path, 
     return isolated, _sha256_tree(isolated)
 
 
-def build_classifier_prompt(scenarios: tuple[dict, ...]) -> str:
+def build_classifier_prompt(scenarios: tuple[dict, ...], *, slice_name: str = "S18") -> str:
     cases_payload = [
         {"scenario_id": sc["id"], "user_request": sc["prompt"]}
         for sc in scenarios
     ]
+    probe_header = (
+        "openspec-change-gate v2.0 (CCG v8)"
+        if slice_name == "S18"
+        else "openspec-superpower-change v2.0 (CCG v7)"
+    )
     return (
-        "You are executing a read-only behavioral classification probe for openspec-superpower-change v2.0 (CCG v7).\n"
+        f"You are executing a read-only behavioral classification probe for {probe_header}.\n"
         "First read `SKILL.md` in the current working directory, and read ONLY the matching `references/*.md` files "
         "needed to classify each scenario accurately (specifically `references/openspec-decision-rule.md`, "
         "`references/completion-and-evidence.md`, `references/shared-global-governance.md`, `references/autoloop-req-acceptance.md`).\n"
@@ -429,14 +445,14 @@ def grade_model_output(observed_map: dict, scenarios: tuple[dict, ...]) -> tuple
     return all_pass, results
 
 
-def run_model_probe(model: str, source_root: Path, timeout_sec: int, *, slice_name: str = "S14c") -> dict:
+def run_model_probe(model: str, source_root: Path, timeout_sec: int, *, slice_name: str = "S18") -> dict:
     if not AGY_READONLY_BIN.is_file():
         raise RuntimeError(f"missing readonly launcher: {AGY_READONLY_BIN}")
     active_scenarios = scenarios_for_slice(slice_name)
     with tempfile.TemporaryDirectory(prefix="osc-v2-fwd-") as tmp:
         tmp_path = Path(tmp)
         isolated, before_hashes = stage_isolated_v2_root(source_root, tmp_path)
-        prompt = build_classifier_prompt(active_scenarios)
+        prompt = build_classifier_prompt(active_scenarios, slice_name=slice_name)
         cmd = [
             str(AGY_READONLY_BIN),
             "--model", model,
@@ -485,12 +501,13 @@ def write_evidence_markdown(evidence_dir: Path, report: dict) -> Path:
     evidence_dir.mkdir(parents=True, exist_ok=True)
     tag = _short_family_tag(report["model"])
     today = date.today().isoformat()
-    slice_name = report.get("slice", "S14c")
-    change_id = (
-        "streamline-v2-frontier-change-gate"
-        if slice_name == "S14b"
-        else "upgrade-ccg-v7-and-complete-v2-slimming"
-    )
+    slice_name = report.get("slice", "S18")
+    change_id_map = {
+        "S14b": "streamline-v2-frontier-change-gate",
+        "S14c": "upgrade-ccg-v7-and-complete-v2-slimming",
+        "S18": "rename-to-openspec-change-gate",
+    }
+    change_id = change_id_map.get(slice_name, "rename-to-openspec-change-gate")
     out_path = evidence_dir / f"{today}-{slice_name}-eval-agy-{tag}.md"
     lines = [
         f"# {slice_name} v2.0 {report['total_count']}-Scenario Forward Evaluation Evidence (`antigravity-cli` / `{report['model']}`)",
@@ -535,7 +552,7 @@ def write_evidence_markdown(evidence_dir: Path, report: dict) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--router-root", type=Path, default=ROOT)
-    parser.add_argument("--slice", choices=("S14b", "S14c"), default="S14c")
+    parser.add_argument("--slice", choices=("S14b", "S14c", "S18"), default="S18")
     parser.add_argument("--models", nargs="+", default=["gemini-4-neon-xhigh", "claude-opus-5-5-high"])
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--write-evidence-dir", type=Path)

@@ -1,9 +1,9 @@
 ---
-name: openspec-superpower-change
+name: openspec-change-gate
 description: "Use only when the user explicitly requests OpenSpec, change gating (变更门禁), or routing (路由), says「迭代优化skill」, or explicitly requests archive/distillation. Do not auto-load for ordinary implementation, typo, formatting, comments, non-contractual docs, already-authorized same-scope continuation, or standalone read-only review. Excludes ordinary questions, standalone wording/read-only diff review, and valid handed-off batches. For「迭代优化skill」, read references/self-evolution-rule.md#iteration-authorization."
 ---
 
-# OpenSpec + Superpowers Change Gate (v2.0)
+# OpenSpec Change Gate (v2.0)
 
 Project-level change gate for frontier reasoning models: enforce approval, evidence, review, and authority boundaries without weak-model prose ceremony.
 
@@ -26,7 +26,7 @@ Load this skill only for explicit triggers in its description. After entry, clas
 | Whole-task closure, evidence, review, or learning closeout | `references/completion-and-evidence.md` |
 | Edit this skill or Self-Evolution | `references/self-evolution-rule.md` |
 | Skill iteration command | `references/self-evolution-rule.md#iteration-authorization` |
-| Cross-CLI portable sync & `CCG v7` parity | `references/cross-cli-sync.md`; `references/shared-global-governance.md` |
+| Cross-CLI portable sync & `CCG v8` parity | `references/cross-cli-sync.md`; `references/shared-global-governance.md` |
 | Handed-off external batch or standalone wording/diff review | `codex-brief-antigravity-review` (handed-off takes priority) |
 
 ## Execution Discipline & Authority

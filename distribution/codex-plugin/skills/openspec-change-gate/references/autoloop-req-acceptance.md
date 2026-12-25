@@ -2,11 +2,11 @@
 
 Author: elvis
 
-Eliminates manual authoring of `docs/req/*.md` and `验收标准：` while preserving governed verification and independent read-only review. Daily feature/bugfix work may invoke standalone `/autoloop` directly without pre-loading the full `openspec-superpower-change` router, escalating to the OpenSpec proposal gate whenever unapproved Major or protected boundaries are touched.
+Eliminates manual authoring of `docs/req/*.md` and `验收标准：` while preserving governed verification and independent read-only review. Daily feature/bugfix work may invoke standalone `/autoloop` directly without pre-loading the full `openspec-change-gate` router, escalating to the OpenSpec proposal gate whenever unapproved Major or protected boundaries are touched.
 
 ## 1. Automatic Generation When Requirements Arrive (`init-req`)
 
-Whenever a non-trivial requirement, feature slice, or multi-file change enters `openspec-superpower-change` (or is discussed before implementation) and no pending requirement `.md` / active OpenSpec change exists yet, automatically generate the standardized contract (`templates/req-template.md`) via `scripts/autoloop_ctl.py init-req`:
+Whenever a non-trivial requirement, feature slice, or multi-file change enters `openspec-change-gate` (or is discussed before implementation) and no pending requirement `.md` / active OpenSpec change exists yet, automatically generate the standardized contract (`templates/req-template.md`) via `scripts/autoloop_ctl.py init-req`:
 
 ```bash
 SKILL_ROOT="$(cd "$(dirname "<path-to-this-skill>/SKILL.md")" && pwd)"

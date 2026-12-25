@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Author: elvis. Governed host-side runner for agent-autoloop (openspec-superpower-change).
+# Author: elvis. Governed host-side runner for agent-autoloop (openspec-change-gate).
 # Enforces:
 #   1. Per-event batch isolation via AGENT_AUTOLOOP_CONTEXT deduplicated non-empty `events[*].subject` ->
 #      `<batches_dir>/<subject>.json`; fails closed if multiple distinct subjects are merged

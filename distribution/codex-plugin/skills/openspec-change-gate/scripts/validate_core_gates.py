@@ -602,7 +602,7 @@ def _load_manifest_portable_paths(root: Path) -> set[str]:
     return {
         item["path"].strip().lower()
         for entry in data.get("skills", [])
-        if entry.get("name") == "openspec-superpower-change"
+        if entry.get("name") == "openspec-change-gate"
         for item in entry.get("files", [])
         if isinstance(item.get("path"), str) and item["path"].strip()
     }
@@ -628,6 +628,8 @@ def validate_skill_frontmatter_triggers(skill: str) -> None:
         raise AssertionError("SKILL.md frontmatter: invalid YAML") from exc
     if not isinstance(frontmatter, dict) or not isinstance(frontmatter.get("description"), str):
         raise AssertionError("SKILL.md frontmatter: description must be a string inside mapping")
+    if frontmatter.get("name") != "openspec-change-gate":
+        raise AssertionError(f"SKILL.md frontmatter: name must be 'openspec-change-gate', got {frontmatter.get('name')!r}")
     description = frontmatter["description"]
     for trigger in (
         "Use only when the user explicitly requests OpenSpec",
@@ -756,17 +758,17 @@ def validate_anti_bloat_budgets(root: Path) -> None:
             raise AssertionError(f"anti-bloat budget exceeded: scripts/validate_core_gates.py has {cg_lines} lines (max {CORE_GATES_MAX_LINES})")
 
 
-def validate_ccg_v7_governance(root: Path) -> None:
-    """Validate intact CCG v7 managed rule body via validate_cross_cli_sync.py."""
+def validate_ccg_v8_governance(root: Path) -> None:
+    """Validate intact CCG v8 managed rule body via validate_cross_cli_sync.py."""
     governance = read(root / "references" / "shared-global-governance.md")
     sync_path = Path(__file__).resolve().with_name("validate_cross_cli_sync.py")
-    spec = importlib.util.spec_from_file_location("_osc_ccg_v7_governance", sync_path)
+    spec = importlib.util.spec_from_file_location("_osc_ccg_v8_governance", sync_path)
     if spec is None or spec.loader is None:
         raise AssertionError(f"cannot load validate_cross_cli_sync.py from {sync_path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
-        module.validate_managed_rule_semantics(_markdown_visible_content(governance), version=7)
+        module.validate_managed_rule_semantics(_markdown_visible_content(governance), version=8)
     except ValueError as exc:
         raise AssertionError(f"shared-global-governance.md: {exc}") from exc
 
@@ -1123,7 +1125,7 @@ def main(argv: list[str] | None = None) -> int:
     validate_skill_frontmatter_triggers(skill)
     validate_reference_links(root, skill)
     validate_anti_bloat_budgets(root)
-    validate_ccg_v7_governance(root)
+    validate_ccg_v8_governance(root)
     validate_invariant_anchors(root)
     validate_skill_iteration_entry(skill, self_rule, agents_text=agents_text)
     validate_sim_rule_retirement_guard(self_rule, learning_template)

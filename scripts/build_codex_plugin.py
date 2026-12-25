@@ -16,10 +16,10 @@ except ImportError:  # pragma: no cover - used when invoked as a file.
     import validate_cross_cli_sync as sync
 
 
-SKILL_NAME = "openspec-superpower-change"
+SKILL_NAME = "openspec-change-gate"
 PORTABLE_MANIFEST_PATH = Path("references/cross-cli-portable-manifest.json")
-REPOSITORY_URL = "https://github.com/codebyelvis/openspec-superpower-change"
-PROVENANCE_README = """# openspec-superpower-change Codex plugin
+REPOSITORY_URL = "https://github.com/codebyelvis/openspec-change-gate"
+PROVENANCE_README = """# openspec-change-gate Codex plugin
 
 This directory is generated distribution output. The canonical skill source is
 the repository root `SKILL.md`; the generated files are projected from
@@ -97,7 +97,7 @@ def _plugin_manifest(package: dict) -> dict:
         "version": package["version"],
         "description": package["description"],
         "author": {
-            "name": "openspec-superpower-change contributors",
+            "name": "openspec-change-gate contributors",
             "url": REPOSITORY_URL,
         },
         "homepage": package["homepage"],
@@ -106,13 +106,13 @@ def _plugin_manifest(package: dict) -> dict:
         "keywords": package["keywords"],
         "skills": "./skills/",
         "interface": {
-            "displayName": "OpenSpec Superpower Change",
+            "displayName": "OpenSpec Change Gate",
             "shortDescription": "Governed change gate for AI-assisted engineering",
             "longDescription": (
                 "Routes material AI-assisted engineering changes through local "
                 "rules, OpenSpec contracts, disciplined implementation, and evidence."
             ),
-            "developerName": "openspec-superpower-change contributors",
+            "developerName": "openspec-change-gate contributors",
             "category": "Developer Tools",
             "capabilities": ["Interactive", "Write"],
             "defaultPrompt": [

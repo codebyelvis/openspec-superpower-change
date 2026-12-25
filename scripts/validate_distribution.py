@@ -148,7 +148,7 @@ def validate_package(root: Path) -> list[str]:
         errors.append('package.json.pi must equal {"skills": ["./SKILL.md"]}')
     repository = package.get("repository")
     if not isinstance(repository, dict) or repository.get("url") != (
-        "git+https://github.com/codebyelvis/openspec-superpower-change.git"
+        "git+https://github.com/codebyelvis/openspec-change-gate.git"
     ):
         errors.append("package.json.repository.url is not the canonical GitHub URL")
 

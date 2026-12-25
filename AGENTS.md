@@ -2,7 +2,7 @@
 
 ## Project positioning
 
-`openspec-superpower-change` is a project-level AI development change gate, not an ordinary SDD workflow.
+`openspec-change-gate` is a project-level AI development change gate, not an ordinary SDD workflow.
 
 ## Required behavior for agents
 

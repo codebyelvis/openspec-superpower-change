@@ -1,5 +1,5 @@
 {
-  "name": "openspec-superpower-change",
+  "name": "openspec-change-gate",
   "version": "0.1.0",
   "description": "A governed change gate for AI-assisted engineering work.",
   "keywords": [
@@ -9,16 +9,16 @@
     "codex",
     "pi",
     "openspec",
-    "superpowers"
+    "change-gate"
   ],
   "license": "MIT",
-  "homepage": "https://github.com/codebyelvis/openspec-superpower-change#readme",
+  "homepage": "https://github.com/codebyelvis/openspec-change-gate#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/codebyelvis/openspec-superpower-change.git"
+    "url": "git+https://github.com/codebyelvis/openspec-change-gate.git"
   },
   "bugs": {
-    "url": "https://github.com/codebyelvis/openspec-superpower-change/issues"
+    "url": "https://github.com/codebyelvis/openspec-change-gate/issues"
   },
   "engines": {
     "node": ">=20"

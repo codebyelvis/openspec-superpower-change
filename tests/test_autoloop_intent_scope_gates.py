@@ -1355,7 +1355,7 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                         dst = skills_root / skill["name"] / item["path"]
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         # Make selected file slightly stale to verify actual mutation
-                        if skill["name"] == "openspec-superpower-change" and item["path"] == "templates/req-template.md":
+                        if skill["name"] == "openspec-change-gate" and item["path"] == "templates/req-template.md":
                             dst.write_text("stale\n", encoding="utf-8")
                         else:
                             dst.write_bytes((src_root / item["path"]).read_bytes())
@@ -1404,7 +1404,7 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                     "--grok-skills-root", str(specs["grok"][0]),
                     "--grok-rule-file", str(specs["grok"][1]),
                     "--exclude-target", "antigravity-cli",
-                    "--select-file", "openspec-superpower-change:templates/req-template.md",
+                    "--select-file", "openspec-change-gate:templates/req-template.md",
                     "--output", str(plan_path),
                 ]
             )
@@ -1428,7 +1428,7 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                         "--exclude-reason", "explicitly excluded: decoupled to AGY Harness 2.0",
                         "--exclude-evidence", "check_harness.py PASS",
                         "--exclude-resume", "re-enable only if returning to manifest sync",
-                        "--select-file", "openspec-superpower-change:templates/req-template.md",
+                        "--select-file", "openspec-change-gate:templates/req-template.md",
                         "--output", str(plan_path),
                     ]
                 )
@@ -1462,7 +1462,7 @@ class AutoloopIntentScopeGatesTests(unittest.TestCase):
                 json.dumps(
                     {
                         "skills": [
-                            {"name": "openspec-superpower-change", "source": {"type": "user", "path": str((specs["grok"][0] / "openspec-superpower-change/SKILL.md").resolve())}},
+                            {"name": "openspec-change-gate", "source": {"type": "user", "path": str((specs["grok"][0] / "openspec-change-gate/SKILL.md").resolve())}},
                             {"name": "codex-brief-antigravity-review", "source": {"type": "user", "path": str((specs["grok"][0] / "codex-brief-antigravity-review/SKILL.md").resolve())}},
                         ]
                     }

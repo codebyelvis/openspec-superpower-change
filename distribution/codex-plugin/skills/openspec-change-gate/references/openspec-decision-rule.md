@@ -37,4 +37,4 @@ When uncertain and a protected boundary above may be affected, choose Track 3 (O
 
 ## Global Personal Skill Self-Evolution
 
-For personal runtime skill edits outside an OpenSpec-managed source repo, short-circuit only unrelated business-project OpenSpec recursion; retain user approval, backup, validation, forward-test, and rollback. When changing a skill source inside its OpenSpec-managed repository (`openspec-superpower-change`), Major changes require OpenSpec approval.
+For personal runtime skill edits outside an OpenSpec-managed source repo, short-circuit only unrelated business-project OpenSpec recursion; retain user approval, backup, validation, forward-test, and rollback. When changing a skill source inside its OpenSpec-managed repository (`openspec-change-gate`), Major changes require OpenSpec approval.

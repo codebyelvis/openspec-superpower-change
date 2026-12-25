@@ -19,7 +19,7 @@ Use this reference after any validated change to portable runtime files in `refe
 
 ## Scope-Bound Plan Mode (Schema v2)
 
-`plan` defaults to schema v1 (full manifest + managed rule). Passing one or more selectors switches to schema v2 (valid for `managed_rules.version` in `{6, 7}` in exact order `codex`, `pi`, `antigravity-cli`, `grok-cli`):
+`plan` defaults to schema v1 (full manifest + managed rule). Passing one or more selectors switches to schema v2 (valid for `managed_rules.version` in `{6, 7, 8}` in exact order `codex`, `pi`, `antigravity-cli`, `grok-cli`):
 
 ```text
 --select-file <skill-name>:<portable-relative-path>   # repeatable

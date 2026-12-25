@@ -1,4 +1,4 @@
-# openspec-superpower-change Codex plugin
+# openspec-change-gate Codex plugin
 
 This directory is generated distribution output. The canonical skill source is
 the repository root `SKILL.md`; the generated files are projected from

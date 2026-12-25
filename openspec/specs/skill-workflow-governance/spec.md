@@ -1529,7 +1529,7 @@ skill/workflow prose under Major Self-Evolution approval and preserving
 enforce provenance-gated rule retirement anchored to the 12-item
 `NON_RETIRABLE_INVARIANTS` set, retained `NON_RETIRABLE_SLUG_TOKENS`, locked
 v2 `NON_RETIRABLE_SECTIONS`, permanent protection of
-`references/shared-global-governance.md` (`CCG v7` SSOT), exact-token positive
+`references/shared-global-governance.md` (`CCG v8` SSOT), exact-token positive
 `INVARIANT_ANCHORS` presence checks, and unconditional repository-root
 `LEGACY_V1_INVENTORY` reverse archive provenance checks (`20` legacy references
 including `direct-change-rule.md` + `3` legacy templates) defined in
@@ -1549,7 +1549,7 @@ in `docs/iteration/BACKLOG.md` (forbidding `status: promoted`) with an explicit
 
 `scripts/validate_core_gates.py:main(...)` SHALL execute
 `validate_sim_rule_retirement_guard`, `validate_invariant_anchors`,
-`validate_ccg_v7_governance`, `validate_reference_links` (across `SKILL.md`,
+`validate_ccg_v8_governance`, `validate_reference_links` (across `SKILL.md`,
 `references/*.md`, and `templates/*.md`), and `validate_legacy_archive_provenance`
 on every validated root and, whenever `(root / "docs" / "iteration" / "BACKLOG.md").is_file()`,
 SHALL scan all fenced YAML blocks with `record_kind == "sim-retirement"` or key
