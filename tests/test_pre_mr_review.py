@@ -1447,13 +1447,15 @@ class PreMrReviewUnitTests(unittest.TestCase):
         }
         cand_p1 = _sample_candidate("src/SnapshotPageService.java", 4, "P1", 90)
 
-        # 1. validate_arbitration must never raise on malformed confidence or line strings/bool/NaN/inf
+        # 1. validate_arbitration must never raise on malformed confidence or line strings/bool/NaN/inf/huge int
         for bad_conf, bad_line in (
             ("90%", "105-110"),
             ("high", "bad"),
             (True, True),
             (float("nan"), float("inf")),
             (float("inf"), None),
+            (10**400, 10**400),
+            (-(10**400), "bad"),
         ):
             arb_bad = {
                 "role": "arbiter",

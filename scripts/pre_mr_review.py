@@ -1200,7 +1200,7 @@ def _safe_parse_confidence(val: Any) -> tuple[float, bool]:
         return 0.0, False
     try:
         parsed = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0, False
     if not math.isfinite(parsed) or not (0.0 <= parsed <= 100.0):
         return 0.0, False
