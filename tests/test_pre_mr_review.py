@@ -1206,6 +1206,381 @@ class PreMrReviewUnitTests(unittest.TestCase):
                 f"Expected unresolved base_ref veto, got {rc_log3}",
             )
 
+    def test_arbiter_anti_over_refutation_prompt_and_confirm_product_rejection_guard(self) -> None:
+        files = ["src/SnapshotPageService.java"]
+        cand_b = {
+            **_sample_candidate("src/SnapshotPageService.java", 105, "P2", 70),
+            "likelihood": "high",
+            "recommended_action": "confirm_product",
+            "triage_reason": "fast-path omits sibling live-path metric calculation and eligibility checks",
+        }
+        prompt = pre_mr.build_arbiter_prompt(
+            batch_id="b-anti-over-refute",
+            raw=Path("/tmp/raw"),
+            work_cwd=Path("/tmp/repo"),
+            req_path="",
+            accept_text="snapshot fast-path read",
+            hunt_ref="references/autoloop-review-hunt.md",
+            changed_files=files,
+            repo_context={"instruction_files": [], "fact_source_docs": []},
+            snap_meta={},
+            reviewer_a={"candidates": []},
+            reviewer_b={"candidates": [cand_b]},
+            require_real_chain=False,
+        )
+        self.assertIn("反过度驳回红线", prompt)
+        self.assertIn("default=false", prompt)
+        self.assertIn("源码事实置信度与产品待确认解耦", prompt)
+
+        # Bare prose rejection of high-likelihood P2 confirm_product must fail mechanical arbitration validation
+        arb_bare_reject = {
+            "role": "arbiter",
+            "reviewed_files": files,
+            "hunt_summary": "consumer_symmetry=PASS",
+            "verification_summary": "ok",
+            "findings": [],
+            "reviewer_a_dispositions": [],
+            "reviewer_b_dispositions": [
+                {
+                    "candidate_index": 0,
+                    "disposition": "rejected",
+                    "final_index": -1,
+                    "reason": "feature flag is currently off and UI does not render it",
+                }
+            ],
+        }
+        val_fail = pre_mr.validate_arbitration(
+            arb_bare_reject, files, 0, 1, a_candidates=[], b_candidates=[cand_b]
+        )
+        self.assertFalse(val_fail["complete"])
+        self.assertTrue(
+            any("unsubstantiated_confirm_product_rejection" in e for e in val_fail["errors"]),
+            f"Expected unsubstantiated_confirm_product_rejection, got {val_fail['errors']}",
+        )
+
+        # Incorporating as high-confidence confirm_product routes to blocking (never silently dropped)
+        incorporated_finding = {
+            **cand_b,
+            "confidence": 88,
+            "source": "reviewer_b",
+            "introduced_by_mr": "new",
+        }
+        arb_inc = {
+            "role": "arbiter",
+            "reviewed_files": files,
+            "hunt_summary": "consumer_symmetry=FAIL",
+            "verification_summary": "ok",
+            "findings": [incorporated_finding],
+            "reviewer_a_dispositions": [],
+            "reviewer_b_dispositions": [
+                {
+                    "candidate_index": 0,
+                    "disposition": "incorporated",
+                    "final_index": 0,
+                    "reason": "verified dual-path divergence in SnapshotPageService.java:105 without spec waiver",
+                }
+            ],
+        }
+        val_ok = pre_mr.validate_arbitration(
+            arb_inc, files, 0, 1, a_candidates=[], b_candidates=[cand_b]
+        )
+        self.assertTrue(val_ok["complete"], f"Unexpected errors: {val_ok['errors']}")
+        blocking, advisory, filtered = pre_mr.partition_pre_mr_findings(arb_inc["findings"], files)
+        self.assertEqual(len(blocking), 1)
+        self.assertEqual(len(advisory), 0)
+        self.assertEqual(len(filtered), 0)
+        self.assertEqual(blocking[0]["recommended_action"], "confirm_product")
+
+        # Omitted optional `likelihood` defaults fail-closed to `high` via _normalize_triage_fields
+        cand_omitted_lk = {
+            **_sample_candidate("src/SnapshotPageService.java", 105, "P2", 70),
+            "recommended_action": "confirm_product",
+        }
+        cand_omitted_lk.pop("likelihood", None)
+        val_omit = pre_mr.validate_arbitration(
+            arb_bare_reject, files, 0, 1, a_candidates=[], b_candidates=[cand_omitted_lk]
+        )
+        self.assertFalse(val_omit["complete"])
+        self.assertTrue(any("unsubstantiated_confirm_product_rejection" in e for e in val_omit["errors"]))
+
+        # Explicit low likelihood P2 confirm_product is NOT falsely blocked by mechanical rejection guard
+        cand_low_lk = {**cand_b, "likelihood": "low"}
+        val_low = pre_mr.validate_arbitration(
+            arb_bare_reject, files, 0, 1, a_candidates=[], b_candidates=[cand_low_lk]
+        )
+        self.assertTrue(val_low["complete"], f"Unexpected errors for low likelihood: {val_low['errors']}")
+
+    def test_run_dual_pre_mr_review_protected_confirm_product_end_to_end_closure(self) -> None:
+        files = ["src/SnapshotPageService.java"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "SnapshotPageService.java").write_text(
+                "public class SnapshotPageService {\n"
+                "  // spec-waived parity line\n"
+                "  public String buildFromSnapshot() { return \"ok\"; }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            cand_omitted_lk = {
+                **_sample_candidate("src/SnapshotPageService.java", 3, "P2", 70),
+                "recommended_action": "confirm_product",
+            }
+            cand_omitted_lk.pop("likelihood", None)
+
+            def _run_case(arb_responses: list[dict], case_name: str) -> dict:
+                raw = Path(tmp) / f"raw_{case_name}"
+                raw.mkdir(parents=True, exist_ok=True)
+                (raw / "git.changed_files.txt").write_text("M\tsrc/SnapshotPageService.java\n", encoding="utf-8")
+                arb_iter = iter(arb_responses)
+
+                def fake_invoke(role: str, prompt: str, resume: str | None, is_arbiter: bool, fallback_prompt: str | None = None):
+                    if role == "reviewer_a":
+                        return 0, "sa", f"```json\n{json.dumps(_sample_blind_payload(files, []), ensure_ascii=False)}\n```", ""
+                    if role == "reviewer_b":
+                        return 0, "sb", f"```json\n{json.dumps(_sample_blind_payload(files, [cand_omitted_lk]), ensure_ascii=False)}\n```", ""
+                    resp = next(arb_iter)
+                    return 0, "sarb", f"```json\n{json.dumps(resp, ensure_ascii=False)}\n```", ""
+
+                return pre_mr.run_dual_pre_mr_review(
+                    batch_id=f"b-{case_name}",
+                    raw=raw,
+                    work_cwd=root,
+                    req_path="",
+                    accept_text="snapshot fast-path read",
+                    hunt_ref=str(REPO_ROOT / "references" / "autoloop-review-hunt.md"),
+                    snap_meta={},
+                    require_real_chain=False,
+                    invoke_role=fake_invoke,
+                )
+
+            # 1. needs_verification(final_index=-1) triggers supplement and closes into needs_human_verify (FAIL + auto_repair_allowed=False)
+            arb_nv = {
+                "role": "arbiter",
+                "reviewed_files": files,
+                "hunt_summary": "consumer_symmetry=FAIL",
+                "verification_summary": "ok",
+                "findings": [],
+                "reviewer_a_dispositions": [],
+                "reviewer_b_dispositions": [
+                    {"candidate_index": 0, "disposition": "needs_verification", "final_index": -1, "reason": "need product check"}
+                ],
+            }
+            res_nv = _run_case([arb_nv, arb_nv], "nv")
+            self.assertTrue(res_nv["text"].startswith("AUTOLOOP_VERDICT: FAIL"), res_nv["text"][:200])
+            self.assertEqual(res_nv["unresolved_high_severity_count"], 1)
+            self.assertFalse(res_nv["auto_repair_allowed"])
+            self.assertEqual(res_nv["coverage_summary"]["arbiter"]["supplement_turns"], 1)
+
+            # 2. Unrefuted low-confidence incorporated P2 is rejected by validation and closes into needs_human_verify (never silent PASS)
+            arb_low_inc = {
+                "role": "arbiter",
+                "reviewed_files": files,
+                "hunt_summary": "consumer_symmetry=PASS",
+                "verification_summary": "ok",
+                "findings": [{**cand_omitted_lk, "confidence": 70, "source": "reviewer_b"}],
+                "reviewer_a_dispositions": [],
+                "reviewer_b_dispositions": [
+                    {"candidate_index": 0, "disposition": "incorporated", "final_index": 0, "reason": "kept at low confidence"}
+                ],
+            }
+            res_low_inc = _run_case([arb_low_inc, arb_low_inc], "low_inc")
+            self.assertTrue(res_low_inc["text"].startswith("AUTOLOOP_VERDICT: FAIL"), res_low_inc["text"][:200])
+            self.assertEqual(res_low_inc["unresolved_high_severity_count"], 1)
+            self.assertFalse(res_low_inc["auto_repair_allowed"])
+            self.assertTrue(
+                any("unsubstantiated_confirm_product_downgrade" in e for e in res_low_inc["coverage_summary"]["arbiter"]["validation"]["errors"])
+            )
+
+            # 3. Rejected WITH verifiable real file:line/symbol refutation cleanly passes with 0 unresolved
+            arb_refuted = {
+                "role": "arbiter",
+                "reviewed_files": files,
+                "hunt_summary": "consumer_symmetry=PASS",
+                "verification_summary": "ok",
+                "findings": [],
+                "reviewer_a_dispositions": [],
+                "reviewer_b_dispositions": [
+                    {
+                        "candidate_index": 0,
+                        "disposition": "rejected",
+                        "final_index": -1,
+                        "reason": "explicitly waived in SnapshotPageService.java:3",
+                        "refutation": {
+                            "evidence_path": "src/SnapshotPageService.java",
+                            "evidence_line": 3,
+                            "evidence_symbol": "buildFromSnapshot",
+                            "counter_fact": "buildFromSnapshot implements the documented snapshot contract without parity obligation",
+                            "why_candidate_is_invalid": "spec explicitly waives live-path parity for snapshot fast-path",
+                        },
+                    }
+                ],
+            }
+            res_refuted = _run_case([arb_refuted], "refuted")
+            self.assertTrue(res_refuted["text"].startswith("AUTOLOOP_VERDICT: PASS"), res_refuted["text"][:200])
+            self.assertEqual(res_refuted["unresolved_high_severity_count"], 0)
+            self.assertTrue(res_refuted["auto_repair_allowed"])
+
+            # 4. Incorporated as blocking high-confidence confirm_product -> FAIL with blocking=1, unresolved=0
+            arb_blk = {
+                "role": "arbiter",
+                "reviewed_files": files,
+                "hunt_summary": "consumer_symmetry=FAIL",
+                "verification_summary": "ok",
+                "findings": [{**cand_omitted_lk, "confidence": 90, "likelihood": "high", "source": "reviewer_b"}],
+                "reviewer_a_dispositions": [],
+                "reviewer_b_dispositions": [
+                    {"candidate_index": 0, "disposition": "incorporated", "final_index": 0, "reason": "confirmed dual-path divergence"}
+                ],
+            }
+            res_blk = _run_case([arb_blk], "blocking")
+            self.assertTrue(res_blk["text"].startswith("AUTOLOOP_VERDICT: FAIL"), res_blk["text"][:200])
+            self.assertEqual(res_blk["coverage_summary"]["arbiter"]["blocking_count"], 1)
+            self.assertEqual(res_blk["unresolved_high_severity_count"], 0)
+
+    def test_malformed_confidence_and_line_do_not_crash_and_custom_threshold_propagates(self) -> None:
+        files = ["src/SnapshotPageService.java"]
+        cand_cp = {
+            **_sample_candidate("src/SnapshotPageService.java", 3, "P2", 88),
+            "likelihood": "high",
+            "recommended_action": "confirm_product",
+        }
+        cand_p1 = _sample_candidate("src/SnapshotPageService.java", 4, "P1", 90)
+
+        # 1. validate_arbitration must never raise on malformed confidence or line strings/bool/NaN/inf
+        for bad_conf, bad_line in (
+            ("90%", "105-110"),
+            ("high", "bad"),
+            (True, True),
+            (float("nan"), float("inf")),
+            (float("inf"), None),
+        ):
+            arb_bad = {
+                "role": "arbiter",
+                "reviewed_files": files,
+                "hunt_summary": "consumer_symmetry=FAIL",
+                "verification_summary": "ok",
+                "findings": [
+                    {**cand_cp, "confidence": bad_conf, "line": bad_line, "source": "reviewer_b"},
+                    {**cand_p1, "confidence": bad_conf, "line": bad_line, "source": "reviewer_a"},
+                ],
+                "reviewer_a_dispositions": [
+                    {"candidate_index": 0, "disposition": "incorporated", "final_index": 1, "reason": "kept"}
+                ],
+                "reviewer_b_dispositions": [
+                    {"candidate_index": 0, "disposition": "incorporated", "final_index": 0, "reason": "kept"}
+                ],
+            }
+            val = pre_mr.validate_arbitration(
+                arb_bad, files, 1, 1, a_candidates=[cand_p1], b_candidates=[cand_cp]
+            )
+            self.assertFalse(val["complete"])
+            self.assertTrue(
+                any("confidence must be 0..100" in e for e in val["errors"]),
+                f"Expected confidence schema error for {bad_conf!r}, got {val['errors']}",
+            )
+            blk, adv, flt = pre_mr.partition_pre_mr_findings(arb_bad["findings"], files)
+            self.assertEqual(len(adv), 0)
+            self.assertEqual(len(blk), 1)
+            self.assertEqual(blk[0]["triage_bucket"], "needs_verification")
+            self.assertTrue(blk[0]["needs_verification_reason"].startswith("malformed_confidence:"))
+            self.assertEqual(len(flt), 1)
+            self.assertTrue(any(r.startswith("malformed_confidence:") for r in flt[0]["filter_reasons"]))
+
+        # 2. Custom confidence_threshold propagates through validate_arbitration -> _validate_dispositions
+        arb_mid = {
+            "role": "arbiter",
+            "reviewed_files": files,
+            "hunt_summary": "consumer_symmetry=FAIL",
+            "verification_summary": "ok",
+            "findings": [{**cand_cp, "confidence": 82, "source": "reviewer_b"}],
+            "reviewer_a_dispositions": [],
+            "reviewer_b_dispositions": [
+                {"candidate_index": 0, "disposition": "incorporated", "final_index": 0, "reason": "kept at 82"}
+            ],
+        }
+        val_80 = pre_mr.validate_arbitration(
+            arb_mid, files, 0, 1, a_candidates=[], b_candidates=[cand_cp], confidence_threshold=80
+        )
+        self.assertTrue(val_80["complete"], val_80["errors"])
+        val_85 = pre_mr.validate_arbitration(
+            arb_mid, files, 0, 1, a_candidates=[], b_candidates=[cand_cp], confidence_threshold=85
+        )
+        self.assertFalse(val_85["complete"])
+        self.assertTrue(
+            any("unsubstantiated_confirm_product_downgrade" in e for e in val_85["errors"]),
+            val_85["errors"],
+        )
+
+        # 3. End-to-end run_dual_pre_mr_review: malformed -> supplement recovery, persistent malformed -> fail-closed, custom threshold aligned
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "SnapshotPageService.java").write_text(
+                "public class SnapshotPageService {\n  public String build() { return \"ok\"; }\n}\n",
+                encoding="utf-8",
+            )
+
+            def _run_e2e(arb_responses: list[dict], name: str, threshold: int = 80) -> dict:
+                raw = Path(tmp) / f"raw_{name}"
+                raw.mkdir(parents=True, exist_ok=True)
+                (raw / "git.changed_files.txt").write_text("M\tsrc/SnapshotPageService.java\n", encoding="utf-8")
+                arb_iter = iter(arb_responses)
+
+                def fake_invoke(role: str, prompt: str, resume: str | None, is_arbiter: bool, fallback_prompt: str | None = None):
+                    if role == "reviewer_a":
+                        return 0, "sa", f"```json\n{json.dumps(_sample_blind_payload(files, []), ensure_ascii=False)}\n```", ""
+                    if role == "reviewer_b":
+                        return 0, "sb", f"```json\n{json.dumps(_sample_blind_payload(files, [cand_cp]), ensure_ascii=False)}\n```", ""
+                    return 0, "sarb", f"```json\n{json.dumps(next(arb_iter), ensure_ascii=False)}\n```", ""
+
+                return pre_mr.run_dual_pre_mr_review(
+                    batch_id=f"b-{name}",
+                    raw=raw,
+                    work_cwd=root,
+                    req_path="",
+                    accept_text="snapshot read",
+                    hunt_ref=str(REPO_ROOT / "references" / "autoloop-review-hunt.md"),
+                    snap_meta={},
+                    require_real_chain=False,
+                    confidence_threshold=threshold,
+                    invoke_role=fake_invoke,
+                )
+
+            arb_malformed = {
+                "role": "arbiter",
+                "reviewed_files": files,
+                "hunt_summary": "consumer_symmetry=FAIL",
+                "verification_summary": "ok",
+                "findings": [{**cand_cp, "confidence": "90%", "line": "105-110", "source": "reviewer_b"}],
+                "reviewer_a_dispositions": [],
+                "reviewer_b_dispositions": [
+                    {"candidate_index": 0, "disposition": "incorporated", "final_index": 0, "reason": "confirmed"}
+                ],
+            }
+            arb_fixed = {
+                **arb_malformed,
+                "findings": [{**cand_cp, "confidence": 90, "line": 2, "source": "reviewer_b"}],
+            }
+            res_rec = _run_e2e([arb_malformed, arb_fixed], "recover")
+            self.assertTrue(res_rec["text"].startswith("AUTOLOOP_VERDICT: FAIL"), res_rec["text"][:200])
+            self.assertEqual(res_rec["coverage_summary"]["arbiter"]["supplement_turns"], 1)
+            self.assertEqual(res_rec["coverage_summary"]["arbiter"]["blocking_count"], 1)
+            self.assertEqual(res_rec["unresolved_high_severity_count"], 0)
+            self.assertTrue(res_rec["auto_repair_allowed"])
+
+            res_still_bad = _run_e2e([arb_malformed, arb_malformed], "still_bad")
+            self.assertTrue(res_still_bad["text"].startswith("AUTOLOOP_VERDICT: FAIL"), res_still_bad["text"][:200])
+            self.assertEqual(res_still_bad["coverage_summary"]["arbiter"]["supplement_turns"], 1)
+            self.assertEqual(res_still_bad["unresolved_high_severity_count"], 1)
+            self.assertFalse(res_still_bad["auto_repair_allowed"])
+
+            res_thresh = _run_e2e([arb_mid, arb_mid], "thresh85", threshold=85)
+            self.assertTrue(res_thresh["text"].startswith("AUTOLOOP_VERDICT: FAIL"), res_thresh["text"][:200])
+            self.assertEqual(res_thresh["coverage_summary"]["arbiter"]["supplement_turns"], 1)
+            self.assertEqual(res_thresh["unresolved_high_severity_count"], 1)
+            self.assertFalse(res_thresh["auto_repair_allowed"])
+
 
 if __name__ == "__main__":
     unittest.main()

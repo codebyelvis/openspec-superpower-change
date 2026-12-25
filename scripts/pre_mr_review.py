@@ -17,6 +17,7 @@ from __future__ import annotations
 import concurrent.futures
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -992,6 +993,23 @@ def _has_verifiable_refutation_evidence(
     return True
 
 
+def _is_protected_confirm_product_candidate(raw_cand: Any) -> bool:
+    """Single-source predicate for high/medium-likelihood P2 confirm_product candidates.
+
+    Reuses `_normalize_triage_fields` so omitted optional `likelihood` conservatively defaults to `high`,
+    while omitted `recommended_action` defaults to `fix_now` (never falsely triggering confirm_product).
+    """
+    if not isinstance(raw_cand, dict):
+        return False
+    if str(raw_cand.get("severity") or "").strip().upper() != "P2":
+        return False
+    triage = _normalize_triage_fields(raw_cand)
+    return (
+        triage["recommended_action"] == "confirm_product"
+        and triage["likelihood"] in ("high", "medium")
+    )
+
+
 def _validate_dispositions(
     raw_disps: Any,
     expected_count: int,
@@ -1001,6 +1019,7 @@ def _validate_dispositions(
     findings: list[dict[str, Any]] | None = None,
     work_cwd: Path | None = None,
     changed_files: list[str] | None = None,
+    confidence_threshold: int = DEFAULT_CONFIDENCE_THRESHOLD,
 ) -> list[str]:
     errs: list[str] = []
     if not isinstance(raw_disps, list):
@@ -1033,19 +1052,32 @@ def _validate_dispositions(
             else None
         )
         raw_sev = str((raw_cand or {}).get("severity") or "").strip().upper()
+        is_protected_cp = _is_protected_confirm_product_candidate(raw_cand)
 
         if disp == "incorporated":
             if not isinstance(fi, int) or isinstance(fi, bool) or not (0 <= fi < final_count):
                 errs.append(f"{label}[{idx}] incorporated final_index invalid: {fi!r}")
-            elif raw_sev in ALWAYS_BLOCKING_SEVERITIES and isinstance(findings, list) and fi < len(findings) and isinstance(findings[fi], dict):
-                final_sev = str(findings[fi].get("severity") or "").strip().upper()
-                if final_sev not in ALWAYS_BLOCKING_SEVERITIES and not _has_verifiable_refutation_evidence(
-                    reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
-                ):
-                    errs.append(
-                        f"unsubstantiated_high_severity_downgrade: {label}[{idx}] (candidate {ci}, {raw_sev} -> {final_sev or '?'}) "
-                        "downgraded without verifiable source/fact refutation anchor"
+            elif isinstance(findings, list) and fi < len(findings) and isinstance(findings[fi], dict):
+                if raw_sev in ALWAYS_BLOCKING_SEVERITIES:
+                    final_sev = str(findings[fi].get("severity") or "").strip().upper()
+                    if final_sev not in ALWAYS_BLOCKING_SEVERITIES and not _has_verifiable_refutation_evidence(
+                        reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
+                    ):
+                        errs.append(
+                            f"unsubstantiated_high_severity_downgrade: {label}[{idx}] (candidate {ci}, {raw_sev} -> {final_sev or '?'}) "
+                            "downgraded without verifiable source/fact refutation anchor"
+                        )
+                elif is_protected_cp:
+                    p_blk, _, _ = partition_pre_mr_findings(
+                        [findings[fi]], changed_files or [], confidence_threshold=confidence_threshold
                     )
+                    if not p_blk and not _has_verifiable_refutation_evidence(
+                        reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
+                    ):
+                        errs.append(
+                            f"unsubstantiated_confirm_product_downgrade: {label}[{idx}] (candidate {ci}, P2 confirm_product) "
+                            "downgraded or dropped from blocking without verifiable repository spec/source refutation anchor"
+                        )
         elif disp == "rejected":
             if fi != -1:
                 errs.append(f"{label}[{idx}] rejected must set final_index=-1, got {fi!r}")
@@ -1055,6 +1087,13 @@ def _validate_dispositions(
                 errs.append(
                     f"unsubstantiated_high_severity_rejection: {label}[{idx}] (candidate {ci}, {raw_sev}) "
                     "rejected without verifiable source/fact refutation anchor"
+                )
+            elif is_protected_cp and not _has_verifiable_refutation_evidence(
+                reason_str, refutation=d.get("refutation"), work_cwd=work_cwd, changed_files=changed_files
+            ):
+                errs.append(
+                    f"unsubstantiated_confirm_product_rejection: {label}[{idx}] (candidate {ci}, P2 confirm_product) "
+                    "rejected without verifiable repository spec/source refutation anchor"
                 )
         elif disp == "needs_verification":
             if fi != -1 and not (isinstance(fi, int) and not isinstance(fi, bool) and 0 <= fi < final_count):
@@ -1076,6 +1115,7 @@ def validate_arbitration(
     a_candidates: list[dict[str, Any]] | None = None,
     b_candidates: list[dict[str, Any]] | None = None,
     work_cwd: Path | None = None,
+    confidence_threshold: int = DEFAULT_CONFIDENCE_THRESHOLD,
 ) -> dict[str, Any]:
     """Deterministically validate Arbiter output: coverage, findings schema, and A/B dispositions."""
     expected_set = {_norm_path(f) for f in expected_files if _norm_path(f)}
@@ -1111,6 +1151,7 @@ def validate_arbitration(
             findings=findings_list,
             work_cwd=work_cwd,
             changed_files=expected_files,
+            confidence_threshold=confidence_threshold,
         )
     )
     errors.extend(
@@ -1123,6 +1164,7 @@ def validate_arbitration(
             findings=findings_list,
             work_cwd=work_cwd,
             changed_files=expected_files,
+            confidence_threshold=confidence_threshold,
         )
     )
 
@@ -1148,6 +1190,31 @@ def _normalize_triage_fields(item: dict[str, Any]) -> dict[str, str]:
         "recommended_action": act_raw if act_raw in VALID_RECOMMENDED_ACTIONS else "fix_now",
         "triage_reason": reason_raw,
     }
+
+
+def _safe_parse_confidence(val: Any) -> tuple[float, bool]:
+    """Safely parse LLM confidence field into (value, is_valid) without raising on malformed values."""
+    if val is None:
+        return 0.0, True
+    if isinstance(val, bool):
+        return 0.0, False
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return 0.0, False
+    if not math.isfinite(parsed) or not (0.0 <= parsed <= 100.0):
+        return 0.0, False
+    return parsed, True
+
+
+def _safe_sort_line(val: Any) -> int:
+    """Safely parse line number for deterministic sort order without raising on malformed values."""
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return int(val)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def partition_pre_mr_findings(
@@ -1182,7 +1249,7 @@ def partition_pre_mr_findings(
             continue
         sev = str(item.get("severity") or "").strip().upper()
         path = _norm_path(item.get("path"))
-        conf = float(item.get("confidence") or 0)
+        conf, conf_valid = _safe_parse_confidence(item.get("confidence"))
         triage = _normalize_triage_fields(item)
         in_scope = (not expected_set) or (path in expected_set)
         reasons: list[str] = []
@@ -1193,12 +1260,13 @@ def partition_pre_mr_findings(
         if sev in ALWAYS_BLOCKING_SEVERITIES and in_scope:
             enriched = {**item, **triage, "severity": sev, "path": path}
             status_raw = str(item.get("status") or "").strip().lower()
-            if conf < confidence_threshold or status_raw == "needs_verification":
-                nv_reason = (
-                    f"low_confidence_high_severity:{conf:.0f}<{confidence_threshold}"
-                    if conf < confidence_threshold
-                    else "arbiter_needs_verification"
-                )
+            if not conf_valid or conf < confidence_threshold or status_raw == "needs_verification":
+                if not conf_valid:
+                    nv_reason = f"malformed_confidence:{item.get('confidence')!r}"
+                elif conf < confidence_threshold:
+                    nv_reason = f"low_confidence_high_severity:{conf:.0f}<{confidence_threshold}"
+                else:
+                    nv_reason = "arbiter_needs_verification"
                 blocking.append({
                     **enriched,
                     "triage_bucket": "needs_verification",
@@ -1207,7 +1275,9 @@ def partition_pre_mr_findings(
             else:
                 blocking.append({**enriched, "triage_bucket": "blocking"})
             continue
-        if conf < confidence_threshold:
+        if not conf_valid:
+            reasons.append(f"malformed_confidence:{item.get('confidence')!r}")
+        elif conf < confidence_threshold:
             reasons.append(f"below_confidence_threshold:{conf:.0f}<{confidence_threshold}")
         if reasons:
             filtered_out.append({**item, **triage, "severity": sev, "path": path, "filter_reasons": reasons})
@@ -1231,17 +1301,17 @@ def partition_pre_mr_findings(
         key=lambda x: (
             sev_order.get(x["severity"], 9),
             lk_order.get(x.get("likelihood", "high"), 9),
-            -float(x.get("confidence") or 0),
+            -_safe_parse_confidence(x.get("confidence"))[0],
             x["path"],
-            int(x.get("line") or 0),
+            _safe_sort_line(x.get("line")),
         )
     )
     advisory.sort(
         key=lambda x: (
             lk_order.get(x.get("likelihood", "low"), 9),
-            -float(x.get("confidence") or 0),
+            -_safe_parse_confidence(x.get("confidence"))[0],
             x["path"],
-            int(x.get("line") or 0),
+            _safe_sort_line(x.get("line")),
         )
     )
     return blocking, advisory, filtered_out
@@ -1492,15 +1562,21 @@ def build_arbiter_prompt(
 ```
 
 ## 对抗裁决规则（兼顾高召回与低误报）
-1. **逐条对抗证伪（Precision Guard）**：对 A 和 B 的每一条候选，亲自用 `{{READ_TOOL}}` 核实真实代码行、调用链与 target 基线行为，**主动尝试反驳它**：
-   - 若为 target 原有旧问题、代码误读、不可达路径、无依据的过度防御臆测、或命名/格式偏好 → 必须标记 `rejected` 并写清证伪依据。
+1. **逐条对抗证伪（Precision Guard）与反过度驳回红线（Anti-Over-Refutation Guard）**：对 A 和 B 的每一条候选，亲自用 `{{READ_TOOL}}` 核实真实代码行、调用链与 target 基线行为，**主动尝试反驳它**：
+   - 若为 target 原有旧问题、代码误读、不可达路径、无依据的过度防御臆测、或命名/格式偏好 → 必须标记 `rejected` 并写清证伪依据；
+   - **反过度驳回红线**：凡是跨路径契约不对称（如新增快照/缓存/快路径省略了同路由实时路径仍在执行的资格核验、指标计算或降级状态上报，改为硬编码占位值或空提醒）或盲审员标记的 `confirm_product` 产品口径冲突，**禁止仅凭以下三类非豁免理由直接标 `rejected`**：
+     1. 相关功能开关当前默认为关闭（`default=false`），但开启后新旧/双路径行为立刻分叉；
+     2. 当前单个前端视图或调用方暂未读取/渲染该返回字段，但公共 API/协议契约与同路由实时路径仍声明或提供该字段语义；
+     3. 本 MR 新增单测按快路径现状写了断言（作者自写单测仅证明“实现了什么”，不构成产品或规范对省略既有校验的书面豁免）。
+   - 对上述跨路径分叉或 `confirm_product` 候选（尤其单路异构盲审员独立发现时）：只要源码核实双路径确实分叉、且权威仓库规范文档未明确书面豁免该分支对等性，**必须标 `incorporated`**（`recommended_action: "confirm_product"` 或 `"fix_now"`），不得以“当前默认关开关 / 当前前端未用 / 性能取舍合理”直接 `rejected` 吞掉；确属设计性能取舍也应交由开发者/产品通过 `confirm_product` 显式确认或按规则留档。
 2. **共同根因聚合（Deduplication）**：A 和 B 报出同一根因或同一系统性修复可一起消除的多个症状时，合并为 1 条 `findings`，两路对应候选都标记 `incorporated` 并指向同一 `final_index`。
 3. **盲点补漏（Recall Guard）**：若你在交叉核对 A/B 与仓库规范真源时，发现两路都遗漏的、在 changed hunk 内严格可证的实质缺陷（含默认假设缩窄用户硬约束或未经确认的越权修改），可直接加入 `findings`（标注 `source: "arbiter_blind_spot"`）。
 4. **全量显式处置（禁止静默丢弃）**：`reviewer_a_dispositions` 必须对 `0..{len(a_cands) - 1}` 每个 `candidate_index` 恰好返回 1 条处置；`reviewer_b_dispositions` 必须对 `0..{len(b_cands) - 1}` 每个 `candidate_index` 恰好返回 1 条处置。`incorporated` 的 `final_index` 必须是 `findings` 中的合法 0-based 下标，`rejected` 必须填 `-1`。
 5. **诚实置信度与工程收益分拣（防过度防御与套娃返修）**：
    - 仅对已在源码中核实触发链与 target 差异的实质缺陷给出 `confidence >= 80`；尚存疑点或仅属轻度建议的标 `P3` 或 `confidence < 80`。
+   - **源码事实置信度与产品待确认解耦**：当双路径契约不对称或 `confirm_product` 冲突的**代码分叉事实已在源码中确凿证实**（例如新路径确实跳过既有校验或硬编码不可用占位值，与同路由实时路径不一致），`confidence` 必须按代码事实确信度评定（`>= 80`），不得因“是否保留取舍还需产品确认”而压低 `confidence < 80` 导致被阈值静默过滤。
    - 对每条保留的 `findings` 必须独立核定 `introduced_by_mr`（`new|existing_new_path|incomplete_fix`）、`likelihood`（`high|medium|low|very_low`）、`recommended_action`（`fix_now|confirm_product|defer_with_note|accept_as_is`）与 `triage_reason`：
-     - 凡属 `P0/P1` 真缺陷（安全、越权、数据损坏、迁移失败、核心契约破坏）或 `P2` 中常规高/中概率缺陷 → 标 `fix_now`（若涉及产品既定规则冲突则标 `confirm_product`）；
+     - 凡属 `P0/P1` 真缺陷（安全、越权、数据损坏、迁移失败、核心契约破坏）或 `P2` 中常规高/中概率缺陷 → 标 `fix_now`（若涉及产品既定规则或双路径口径取舍冲突则标 `confirm_product`）；
      - 凡属逻辑上虽成立、但仅在极端并发巧合/非标准定制部署/多重故障叠加下才触发的 `P2`，且硬修只会堆砌冗余防御代码或跨界修改无关契约 → **不要把 `likelihood` 夸大为 `high/medium`，也不要强行标 `fix_now`**，如实标 `likelihood: "low"` 或 `"very_low"` 及 `recommended_action: "defer_with_note"` 或 `"accept_as_is"`，让开发者获得完整风险清单与留档依据而不陷入无休止返修。
 6. **只读效率与硬轮次预算**：当前仅开放 `{{READ_TOOL}}`；优先借助 `consumer_refs_manifest.json` 并在单轮内并行批量 `{{READ_TOOL}}` 核实候选锚点行与直接相关规范（**总 `{{READ_TOOL}}` 次数控制在 `<= 15` 次 / `<= 3` 轮**），读完即收敛输出 JSON。{real_chain_block}
 
@@ -1531,7 +1607,7 @@ def build_arbiter_prompt(
     }}
   ],
   "reviewer_a_dispositions": [
-    {{"candidate_index": 0, "disposition": "incorporated|rejected|needs_verification", "final_index": 0, "reason": "核实或源码反证依据（驳回 P0/P1 必须引用真实存在的文件/行号/符号反证，禁止仅写‘证据不足’或空标签）", "refutation": {{"evidence_path": "可选：相对仓库根真实文件", "evidence_line": 123, "evidence_symbol": "可选：具体函数/符号", "counter_fact": "可选：可验证的源码事实", "why_candidate_is_invalid": "可选：为何候选不成立"}}}}
+    {{"candidate_index": 0, "disposition": "incorporated|rejected|needs_verification", "final_index": 0, "reason": "核实或源码反证依据（驳回或降级 P0/P1 或高/中概率 confirm_product P2 必须引用真实存在的文件/行号/符号反证，禁止仅写‘证据不足’或空标签）", "refutation": {{"evidence_path": "可选：相对仓库根真实文件", "evidence_line": 123, "evidence_symbol": "可选：具体函数/符号", "counter_fact": "可选：可验证的源码事实", "why_candidate_is_invalid": "可选：为何候选不成立"}}}}
   ],
   "reviewer_b_dispositions": [
     {{"candidate_index": 0, "disposition": "incorporated|rejected|needs_verification", "final_index": -1, "reason": "核实或源码反证依据"}}
@@ -1543,7 +1619,7 @@ def build_arbiter_prompt(
 def build_arbiter_supplement_prompt(
     changed_files: list[str], a_count: int, b_count: int, validation: dict[str, Any]
 ) -> str:
-    return f"""继续当前 `arbiter` 裁决。上一次 JSON 输出未通过机械校验或含待定向补证的高危候选（`P0`/`P1`），请核查后重新输出完整合法 JSON 代码块：
+    return f"""继续当前 `arbiter` 裁决。上一次 JSON 输出未通过机械校验或含待定向补证的受保护候选（`P0`/`P1` 或高/中概率 `confirm_product` `P2`），请核查后重新输出完整合法 JSON 代码块：
 
 - 校验错误/待补证项：
 ```json
@@ -1554,7 +1630,7 @@ def build_arbiter_supplement_prompt(
   - `reviewer_a_dispositions` 必须精确覆盖 `0..{a_count - 1}`；
   - `reviewer_b_dispositions` 必须精确覆盖 `0..{b_count - 1}`；
   - `incorporated` 指向 `findings` 中合法 0-based `final_index`；
-  - `rejected` 必须填 `-1`；驳回原始 `P0`/`P1` 候选必须提供可核对的源码/事实反证（含文件/行号/符号），严禁仅写“证据不足”。
+  - `rejected` 必须填 `-1`；驳回原始 `P0`/`P1` 或高/中概率 `confirm_product` `P2` 候选必须提供可核对的源码/规范反证（含文件/行号/符号），严禁仅写“证据不足”，亦不得仅凭默认关开关、单前端暂未渲染或作者自写单测驳回双路径契约分叉。
   - 若确实仍无法证实或证伪，请诚实标记 `needs_verification`（交人工核验，不盲目阻断自动返修）。"""
 
 
@@ -1601,7 +1677,7 @@ def render_pre_mr_report(
             lk_lbl = LIKELIHOOD_LABELS.get(triage["likelihood"], triage["likelihood"])
             act_lbl = ACTION_LABELS.get(triage["recommended_action"], triage["recommended_action"])
             lines.append(
-                f"{idx}. [{f['severity']}] `{f['path']}:{f['line']}`（置信度 `{int(round(float(f['confidence'])))}`，"
+                f"{idx}. [{f['severity']}] `{f['path']}:{f['line']}`（置信度 `{int(round(_safe_parse_confidence(f.get('confidence'))[0]))}`，"
                 f"概率 `{lk_lbl}`，建议 `{act_lbl}`，来源 `{f.get('source', 'arbiter')}`）：{f['root_cause']}"
             )
             lines.append(f"   - 正确行为：{f['violated_invariant']}")
@@ -1919,7 +1995,7 @@ def run_dual_pre_mr_review(
                 ci = d.get("candidate_index")
                 cand = cands[ci] if isinstance(ci, int) and 0 <= ci < len(cands) and isinstance(cands[ci], dict) else {}
                 sev = str(cand.get("severity") or "").strip().upper()
-                if sev in ALWAYS_BLOCKING_SEVERITIES or not sev:
+                if sev in ALWAYS_BLOCKING_SEVERITIES or not sev or _is_protected_confirm_product_candidate(cand):
                     nv_items.append({
                         "severity": sev or "P1",
                         "path": cand.get("path", "?"),
@@ -1942,6 +2018,7 @@ def run_dual_pre_mr_review(
         a_candidates=a_candidates,
         b_candidates=b_candidates,
         work_cwd=work_cwd,
+        confidence_threshold=confidence_threshold,
     )
     arb_supplements = 0
     while arb_supplements < MAX_SUPPLEMENT_TURNS:
@@ -1979,6 +2056,7 @@ def run_dual_pre_mr_review(
                 a_candidates=a_candidates,
                 b_candidates=b_candidates,
                 work_cwd=work_cwd,
+                confidence_threshold=confidence_threshold,
             )
 
     structural_errors: list[str] = []
@@ -2049,12 +2127,14 @@ def run_dual_pre_mr_review(
         else:
             blocking.append(entry)
 
-    # Positive closure check over EVERY raw P0/P1 candidate from Reviewer A/B:
+    # Positive closure check over EVERY protected raw candidate from Reviewer A/B
+    # (P0/P1 and high/medium-likelihood P2 confirm_product):
     # Closed ONLY when a valid disposition exists AND either:
     #   (a) rejected with final_index=-1 and verifiable source/fact refutation anchor, OR
     #   (b) incorporated with valid fi that lands in blocking/nv_finding_indices (or has refutation anchor).
-    # Any other raw P0/P1 (including missing/invalid disposition, arb_payload=None, out-of-scope incorporated
-    # without refutation, etc.) enters needs_human_verify with auto_repair_allowed=False.
+    # Any other protected raw candidate (including missing/invalid disposition, arb_payload=None,
+    # unrefuted low-confidence/downgraded incorporated, or unresolved needs_verification) enters
+    # needs_human_verify with auto_repair_allowed=False.
     for label, cands in (("reviewer_a_dispositions", a_candidates), ("reviewer_b_dispositions", b_candidates)):
         raw_d_list = (arb_payload or {}).get(label) if isinstance(arb_payload, dict) else None
         disp_by_ci: dict[int, dict[str, Any]] = {}
@@ -2069,7 +2149,7 @@ def run_dual_pre_mr_review(
             if not isinstance(cand, dict):
                 continue
             sev = str(cand.get("severity") or "").strip().upper()
-            if sev not in ALWAYS_BLOCKING_SEVERITIES:
+            if sev not in ALWAYS_BLOCKING_SEVERITIES and not _is_protected_confirm_product_candidate(cand):
                 continue
             d = disp_by_ci.get(ci)
             if d is None:
